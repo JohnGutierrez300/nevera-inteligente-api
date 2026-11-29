@@ -1,5 +1,6 @@
 const assert = require('node:assert/strict');
 const { spawn } = require('node:child_process');
+const { scryptSync } = require('node:crypto');
 const { once } = require('node:events');
 const { readFile } = require('node:fs/promises');
 const path = require('node:path');
@@ -1680,6 +1681,51 @@ test('El resumen de inventario cuenta los lotes activos del usuario y limita sus
     fecha_vencimiento: vencido.fecha_vencimiento.toISOString(), vencido: true
   });
   assert.ok(vencimientos.slice(1).every(item => item.producto_nombre === 'Leche de prueba' && !item.vencido));
+});
+
+test('El inicio de sesión migra contraseñas en texto y hashes anteriores sin cambiar la clave', async () => {
+  const cliente = await new MongoClient(mongoUri).connect();
+  try {
+    const usuarios = cliente.db().collection('usuarios');
+    const sal = 'a'.repeat(32);
+    const anterior = 'scrypt$' + sal + '$' + scryptSync(clave, sal, 64).toString('hex');
+    for (const [id, password_hash] of [['7055', clave], ['7056', anterior]]) {
+      const { nombre, email } = datosCuenta(id);
+      await usuarios.insertOne({ _id: id, nombre, email, password_hash });
+      const auth = await sesion(id);
+      await correcto('/usuarios/me', auth);
+      assert.match((await usuarios.findOne({ _id: id })).password_hash, /^scrypt\$v2\$/);
+    }
+  } finally {
+    await cliente.close();
+  }
+});
+
+test('CORS conserva el mismo origen y el límite de recuperación distingue IP con un contador persistente', async () => {
+  const headersPara = origin => ({ Origin: origin });
+  const salud = origin => fetch(baseUrl + '/api/salud', { headers: headersPara(origin) });
+  assert.equal((await salud(baseUrl)).headers.get('access-control-allow-origin'), baseUrl);
+  assert.equal((await salud('https://otro.example')).headers.get('access-control-allow-origin'), null);
+
+  const enviar = ip => fetch(baseUrl + '/api/usuarios/recuperar-contrasena', {
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': ip }, body: '{}'
+  });
+  const cliente = await new MongoClient(mongoUri).connect();
+  try {
+    const contadores = cliente.db().collection('limites_origen');
+    const ventana = Math.floor(Date.now() / 60_000);
+    const ip = '192.0.2.44';
+    for (const bucket of [ventana, ventana + 1]) {
+      await contadores.insertOne({
+        _id: huella('/api/usuarios/recuperar-contrasena:' + ip + ':' + bucket),
+        total: 20, vence: new Date((bucket + 1) * 60_000)
+      });
+    }
+    assert.equal((await enviar(ip)).status, 429);
+    assert.equal((await enviar('192.0.2.45')).status, 400);
+  } finally {
+    await cliente.close();
+  }
 });
 
 test('La ruta de salud detecta cuando MongoDB deja de responder', { timeout: 35_000 }, async () => {

@@ -12,8 +12,8 @@ function huella(valor) {
 
 async function protegerClave(clave) {
   const sal = randomBytes(16).toString('hex');
-  const hash = await derivar(clave, sal, 64);
-  return `scrypt$${sal}$${hash.toString('hex')}`;
+  const hash = await derivar(clave, sal, 64, costoActual);
+  return `scrypt$v2$${sal}$${hash.toString('hex')}`;
 }
 
 async function verificarClave(clave, almacenada) {
@@ -27,7 +27,7 @@ async function verificarClave(clave, almacenada) {
   }
   const [, version, sal, hash] = partes;
   const calculado = version ? await derivar(clave, sal, 64, costoActual) : await derivar(clave, sal, 64);
-  return { valida: timingSafeEqual(calculado, Buffer.from(hash, 'hex')), anterior: false };
+  return { valida: timingSafeEqual(calculado, Buffer.from(hash, 'hex')), anterior: !version };
 }
 
 module.exports = { huella, protegerClave, verificarClave };

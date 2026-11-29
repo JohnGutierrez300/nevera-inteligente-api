@@ -6,6 +6,7 @@ const swaggerUi = require('swagger-ui-express');
 const YAML = require('yamljs');
 const { createHmac, randomBytes, randomInt, randomUUID, timingSafeEqual } = require('node:crypto');
 const { isDeepStrictEqual } = require('node:util');
+const { isIP } = require('node:net');
 const { huella, protegerClave, verificarClave } = require('./credenciales');
 const { configurarCorreo, enviarCorreoRecuperacion, enviarCodigoEliminacion } = require('./correo-recuperacion');
 
@@ -13,6 +14,9 @@ const raizProyecto = path.resolve(__dirname, '..');
 require('dotenv').config({ path: path.join(raizProyecto, '.env') });
 
 const app = express();
+const enRender = process.env.RENDER === 'true' || Boolean(process.env.RENDER_EXTERNAL_URL);
+if (enRender) app.set('trust proxy', 1);
+const origenesPermitidos = new Set((process.env.CORS_ALLOWED_ORIGINS ?? '').split(',').map(origen => origen.trim()).filter(Boolean));
 app.disable('x-powered-by');
 app.use((req, res, next) => {
   res.set({
@@ -20,31 +24,62 @@ app.use((req, res, next) => {
     'X-Frame-Options': 'DENY',
     'Referrer-Policy': 'no-referrer'
   });
+  if (enRender) res.set('Strict-Transport-Security', 'max-age=31536000');
   next();
 });
-app.use(cors());
+app.use((req, res, next) => {
+  res.vary('Origin');
+  next();
+});
+app.use(cors((req, callback) => {
+  const origen = req.get('origin');
+  const mismoOrigen = origen === `${req.protocol}://${req.get('host')}`;
+  callback(null, { origin: Boolean(origen) && (mismoOrigen || origenesPermitidos.has(origen)) });
+}));
 
 const limitesPublicos = new Map([
-  ['/api/usuarios', { maximo: 60 }],
-  ['/api/usuarios/login', { maximo: 120 }],
-  ['/api/usuarios/recuperar-contrasena', { maximo: 60 }],
-  ['/api/usuarios/restablecer-contrasena', { maximo: 120 }]
+  ['/api/usuarios', { maximo: 60, porOrigen: 20 }],
+  ['/api/usuarios/login', { maximo: 120, porOrigen: 70 }],
+  ['/api/usuarios/recuperar-contrasena', { maximo: 60, porOrigen: 20 }],
+  ['/api/usuarios/restablecer-contrasena', { maximo: 120, porOrigen: 60 }]
 ]);
-app.use((req, res, next) => {
-  const limite = req.method === 'POST' && limitesPublicos.get(req.path.toLowerCase().replace(/\/$/, ''));
+app.use(async (req, res, next) => {
+  const ruta = req.path.toLowerCase().replace(/\/$/, '');
+  const limite = req.method === 'POST' && limitesPublicos.get(ruta);
   if (!limite) return next();
   const ahora = Date.now();
-  if (!limite.vence || limite.vence <= ahora) {
-    limite.vence = ahora + 60_000;
+  if (limite.vence > ahora && limite.total >= limite.maximo) return rechazarLimitePublico(res, limite.vence, ahora);
+
+  const origen = isIP(req.ip) ? req.ip : req.socket.remoteAddress;
+  const ventana = Math.floor(ahora / 60_000);
+  const vence = (ventana + 1) * 60_000;
+  const _id = huella(`${ruta}:${origen}:${ventana}`);
+  const incremento = { $inc: { total: 1 }, $setOnInsert: { vence: new Date(vence) } };
+  let registro;
+  try {
+    registro = await LimiteOrigen.findOneAndUpdate({ _id }, incremento, { upsert: true, returnDocument: 'after' }).lean();
+  } catch (error) {
+    if (error.code !== 11000) throw error;
+    registro = await LimiteOrigen.findOneAndUpdate({ _id }, incremento, { returnDocument: 'after' }).lean();
+  }
+  const terminado = Date.now();
+  if (registro.total > limite.porOrigen && vence > terminado) {
+    if (registro.total === limite.porOrigen + 1) registrarEventoSeguridad('limite_publico');
+    return rechazarLimitePublico(res, vence, terminado);
+  }
+  if (!limite.vence || limite.vence <= terminado) {
+    limite.vence = terminado + 60_000;
     limite.total = 0;
   }
-  if (limite.total >= limite.maximo) {
-    res.set({ 'Retry-After': String(Math.ceil((limite.vence - ahora) / 1000)), 'Cache-Control': 'no-store' });
-    return res.status(429).json(responseFormat(false, 'El servicio está recibiendo demasiadas solicitudes. Inténtalo más tarde.'));
-  }
+  if (limite.total >= limite.maximo) return rechazarLimitePublico(res, limite.vence, terminado);
   limite.total++;
   next();
 });
+
+function rechazarLimitePublico(res, vence, ahora) {
+  res.set({ 'Retry-After': String(Math.ceil((vence - ahora) / 1000)), 'Cache-Control': 'no-store' });
+  return res.status(429).json(responseFormat(false, 'El servicio está recibiendo demasiadas solicitudes. Inténtalo más tarde.'));
+}
 app.use(express.json());
 
 app.use('/app', (req, res, next) => {
@@ -62,6 +97,10 @@ app.get('/', (req, res) => {
 const directorioSwagger = path.join(__dirname, 'swagger');
 app.use('/swagger-assets', express.static(path.join(directorioSwagger, 'assets')));
 const swaggerDocument = YAML.load(path.join(directorioSwagger, 'swagger.yaml'));
+app.use('/api-docs', (req, res, next) => {
+  res.set('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https://nevera-inteligente-api.onrender.com http://localhost:3000; object-src 'none'; base-uri 'none'; frame-ancestors 'none'");
+  next();
+});
 app.use('/api-docs', swaggerUi.serve, swaggerUi.setup(swaggerDocument, {
   customJs: '/swagger-assets/validacion-tiempo-real.js',
   customCssUrl: '/swagger-assets/validacion-tiempo-real.css'
@@ -80,6 +119,12 @@ const responseFormat = (success, message, data = null) => ({
   message,
   data
 });
+
+const LimiteOrigen = mongoose.model('LimiteOrigen', new mongoose.Schema({
+  _id: String,
+  total: Number,
+  vence: { type: Date, expires: 0 }
+}, { collection: 'limites_origen', versionKey: false }));
 
 app.get('/api/salud', async (req, res) => {
   res.set('Cache-Control', 'no-store');
@@ -502,6 +547,14 @@ function cuerpoConCampos(cuerpo, campos) {
   return cuerpo;
 }
 
+function camposTextoCatalogo(cuerpo, campos) {
+  const datos = cuerpoConCampos(cuerpo, campos);
+  for (const campo of campos) {
+    if (typeof datos[campo] !== 'string') throw new ApiError(400, `El campo ${campo} debe ser texto.`);
+  }
+  return Object.fromEntries(campos.map(campo => [campo, datos[campo]]));
+}
+
 function llaveIngreso(usuario) {
   return huella(`${usuario._id}:${usuario.password_hash}`);
 }
@@ -676,43 +729,40 @@ app.post('/api/usuarios/login', async (req, res) => {
   const reinicio = await IntentoIngreso.deleteOne(registroIntento);
   if (intento.bloqueado_hasta && !reinicio.deletedCount) throw new ApiError(401, 'Vuelve a iniciar sesión');
 
-  if (resultado.anterior) {
-    const hash = await protegerClave(clave);
-    const migracion = await Usuario.updateOne(
-      { _id: usuario._id, password_hash: usuario.password_hash },
-      { $set: { password_hash: hash } }
-    );
-    if (!migracion.matchedCount) throw new ApiError(401, 'Vuelve a iniciar sesión');
-    usuario.password_hash = hash;
-  }
-
   const web = sesion_web === true;
   const tokenActual = web ? tokenCookie(req) : null;
-  const credencial = huella(usuario.password_hash);
+  const credencialAnterior = huella(usuario.password_hash);
+  const hashNuevo = resultado.anterior ? await protegerClave(clave) : null;
   await prepararInactividad();
   const { token, sesion } = await enTransaccion(async () => {
     const ahora = new Date();
     const usuarioVigente = await Usuario.exists({ _id: usuario._id, password_hash: usuario.password_hash });
     if (!usuarioVigente) throw new ApiError(401, 'Vuelve a iniciar sesión');
-    const activa = await buscarSesionActiva(usuario._id, credencial, ahora);
+    const activa = await buscarSesionActiva(usuario._id, credencialAnterior, ahora);
     if (activa) {
       if (activa.web === true && tokenActual && huella(tokenActual) === activa._id) {
         return { token: tokenActual, sesion: await extenderActividad(activa, ahora) };
       }
       throw new ApiError(409, MENSAJE_SESION_ACTIVA);
     }
+    if (hashNuevo) {
+      await Usuario.updateOne({ _id: usuario._id, password_hash: usuario.password_hash },
+        { $set: { password_hash: hashNuevo } });
+    }
     // Una renovación que llegue tarde no debe reactivar una sesión anterior.
     await Sesion.deleteMany({ usuario: usuario._id });
     const nuevoToken = randomBytes(32).toString('hex');
     const duracion = web ? DURACION_SESION_WEB_MS : DURACION_SESION_MS;
     const nueva = await Sesion.create({
-      _id: huella(nuevoToken), usuario: usuario._id, credencial, web,
+      _id: huella(nuevoToken), usuario: usuario._id,
+      credencial: hashNuevo ? huella(hashNuevo) : credencialAnterior, web,
       vence: new Date(ahora.getTime() + duracion),
       actividad_hasta: new Date(ahora.getTime() + INACTIVIDAD_SESION_MS)
     });
     return { token: nuevoToken, sesion: nueva };
   });
   if (!sesion) throw new ApiError(401, 'Vuelve a iniciar sesión');
+  registrarEventoSeguridad('inicio_sesion', usuario._id);
   const datos = { vence: sesion.vence, inactividad_restante_ms: tiempoRestanteSesion(sesion) };
   if (web) {
     escribirCookieSesion(req, res, token, sesion.vence);
@@ -836,6 +886,7 @@ app.post('/api/usuarios/restablecer-contrasena', async (req, res) => {
     await IntentoIngreso.deleteOne({ _id: llaveIngreso(usuario) });
   });
 
+  registrarEventoSeguridad('contrasena_restablecida', usuario._id);
   res.status(200).json(responseFormat(true, 'Contraseña actualizada. Ya puedes iniciar sesión.'));
 });
 
@@ -1082,6 +1133,7 @@ app.put('/api/usuarios/:id', async (req, res, next) => {
       return actualizar();
     });
     if (req.sesionWeb && clave !== undefined) res.clearCookie(NOMBRE_COOKIE, opcionesCookieSesion(req));
+    if (cambiaCredenciales) registrarEventoSeguridad('credenciales_actualizadas', usuarioId);
     res.status(200).json(responseFormat(true, 'Usuario actualizado exitosamente', perfilEditable(usuarioActualizado)));
   } catch (error) {
     next(error);
@@ -1183,13 +1235,14 @@ app.delete('/api/usuarios/:id', async (req, res) => {
     return responseFormat(true, 'Usuario eliminado exitosamente', usuarioEliminado);
   });
   if (req.sesionWeb) res.clearCookie(NOMBRE_COOKIE, opcionesCookieSesion(req));
+  registrarEventoSeguridad('cuenta_eliminada', req.usuarioId);
   res.status(200).json(respuesta);
 });
 
 // 2. Categorías
 app.post('/api/categorias', async (req, res, next) => {
   try {
-    const nuevaCategoria = new Categoria(req.body);
+    const nuevaCategoria = new Categoria(camposTextoCatalogo(req.body, ['_id']));
     await nuevaCategoria.save();
     res.status(200).json(responseFormat(true, 'Categoría creada exitosamente', nuevaCategoria));
   } catch (error) {
@@ -1223,7 +1276,7 @@ mutacion('delete', '/api/categorias/:id', async req => {
 // 3. Marcas
 app.post('/api/marcas', async (req, res, next) => {
   try {
-    const nuevaMarca = new Marca(req.body);
+    const nuevaMarca = new Marca(camposTextoCatalogo(req.body, ['_id']));
     await nuevaMarca.save();
     res.status(200).json(responseFormat(true, 'Marca creada exitosamente', nuevaMarca));
   } catch (error) {
@@ -1257,7 +1310,7 @@ mutacion('delete', '/api/marcas/:id', async req => {
 // 4. Unidades de Medida
 app.post('/api/unidades_medida', async (req, res, next) => {
   try {
-    const nuevaUnidad = new UnidadMedida(req.body);
+    const nuevaUnidad = new UnidadMedida(camposTextoCatalogo(req.body, ['_id', 'abreviatura']));
     await nuevaUnidad.save();
     res.status(200).json(responseFormat(true, 'Unidad de medida creada exitosamente', nuevaUnidad));
   } catch (error) {
@@ -1290,7 +1343,7 @@ mutacion('delete', '/api/unidades_medida/:id', async req => {
 
 // 5. Productos
 mutacion('post', '/api/productos', async req => {
-  const { _id, marca_nombre, categoria_nombre, nombre } = cuerpoConCampos(req.body, ['_id', 'marca_nombre', 'categoria_nombre', 'nombre']);
+  const { _id, marca_nombre, categoria_nombre, nombre } = camposTextoCatalogo(req.body, ['_id', 'marca_nombre', 'categoria_nombre', 'nombre']);
   await validarReferencias(Producto, { marca_nombre, categoria_nombre });
   const nuevoProducto = new Producto({ _id, marca_nombre, categoria_nombre, nombre });
   await nuevoProducto.save();
@@ -1710,7 +1763,7 @@ mutacion('delete', '/api/patrones_predictivos/:id', async req => {
 // 9. Ingredientes
 app.post('/api/ingredientes', async (req, res, next) => {
   try {
-    const nuevoIngrediente = new Ingrediente(req.body);
+    const nuevoIngrediente = new Ingrediente(camposTextoCatalogo(req.body, ['_id']));
     await nuevoIngrediente.save();
     res.status(200).json(responseFormat(true, 'Ingrediente creado exitosamente', nuevoIngrediente));
   } catch (error) {
@@ -2011,6 +2064,10 @@ function registrarErrorApi(solicitud, categoria, estado) {
   const registro = JSON.stringify({ evento: 'error_api', solicitud, categoria, estado });
   if (estado >= 500) console.error(registro);
   else console.warn(registro);
+}
+
+function registrarEventoSeguridad(accion, usuario) {
+  console.info(JSON.stringify({ evento: 'seguridad', accion, usuario }));
 }
 
 const mensajesErrorHttp = {
