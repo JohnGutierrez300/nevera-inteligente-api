@@ -12,6 +12,7 @@ const assets = new Map([
   ['/', ['index.html', 'text/html; charset=utf-8']],
   ['/index.html', ['index.html', 'text/html; charset=utf-8']],
   ['/styles.css', ['styles.css', 'text/css; charset=utf-8']],
+  ['/nevera-login.webp', ['nevera-login.webp', 'image/webp']],
   ['/app.js', ['app.js', scriptType]]
 ]);
 const modulePath = /^\/(?:modelos|vistas|controladores)\/[a-z-]+\.js$/;

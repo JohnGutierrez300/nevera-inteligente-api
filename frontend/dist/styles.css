@@ -221,6 +221,18 @@ body:has(#navigation[hidden]) main { align-self: center; }
   line-height: 1.55;
 }
 
+.welcome-image {
+  display: block;
+  width: min(100%, 17rem);
+  height: clamp(14rem, 34vh, 19rem);
+  margin-top: 1.4rem;
+  border: 1px solid #c8efa64d;
+  border-radius: 1.18rem;
+  object-fit: cover;
+  object-position: center 56%;
+  box-shadow: 0 18px 42px #071b184d;
+}
+
 .panel {
   border: 1px solid var(--line);
   border-radius: 1.18rem;
@@ -1135,6 +1147,13 @@ dialog::backdrop { background: #0d271f9e; backdrop-filter: blur(5px); }
   .welcome > div { padding-block: .5rem; }
   .welcome h1 { font-size: clamp(3.1rem, 12vw, 4.8rem); }
   .welcome > div > p { margin-top: .85rem; }
+  .welcome-image {
+    width: 100%;
+    height: clamp(4.75rem, 11vh, 6rem);
+    margin-top: .95rem;
+    object-position: center 48%;
+  }
+  .welcome:has(#auth[hidden], #registration:not([hidden])) .welcome-image { display: none; }
   .heading { align-items: center; }
   .filters { grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr)); }
   th, td { padding: .65rem; }
