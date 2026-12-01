@@ -201,7 +201,7 @@ paths:
                   minLength: 8
                   maxLength: 128
                   pattern: '^(?=.*[a-z])(?=.*[A-Z])(?=.*[0-9])(?=.*[!@#$%^&*-])[A-Za-z0-9!@#$%^&*-]{8,128}$'
-                  description: Usa solo letras de la A a la Z, números y los símbolos !@#$%^&-*. Incluye una mayúscula, una minúscula, un número y un símbolo.
+                  description: Usa solo letras de la A a la Z, números y los símbolos !@#$%^&-*. Incluye una mayúscula, una minúscula, un número y un símbolo. Evita combinaciones comunes que sean fáciles de adivinar.
       responses:
         "200":
           $ref: '#/components/responses/Ok'
@@ -251,6 +251,7 @@ paths:
           required: false
           schema:
             type: string
+            maxLength: 100
             example: John Javier
           description: Texto para filtrar usuarios por ID, nombre o correo (devuelve aviso si no hay coincidencias)
       responses:
@@ -1823,7 +1824,7 @@ components:
           minLength: 8
           maxLength: 128
           pattern: '^(?=.*[a-z])(?=.*[A-Z])(?=.*[0-9])(?=.*[!@#$%^&*-])[A-Za-z0-9!@#$%^&*-]{8,128}$'
-          description: Usa solo letras de la A a la Z, números y los símbolos !@#$%^&-*. Incluye una mayúscula, una minúscula, un número y un símbolo.
+          description: Usa solo letras de la A a la Z, números y los símbolos !@#$%^&-*. Incluye una mayúscula, una minúscula, un número y un símbolo. Evita combinaciones comunes que sean fáciles de adivinar.
           example: Ejemplo2026!Jj
 
     UsuarioUpdate:
@@ -1842,7 +1843,7 @@ components:
           minLength: 8
           maxLength: 128
           pattern: '^(?=.*[a-z])(?=.*[A-Z])(?=.*[0-9])(?=.*[!@#$%^&*-])[A-Za-z0-9!@#$%^&*-]{8,128}$'
-          description: Usa solo letras de la A a la Z, números y los símbolos !@#$%^&-*. Incluye una mayúscula, una minúscula, un número y un símbolo.
+          description: Usa solo letras de la A a la Z, números y los símbolos !@#$%^&-*. Incluye una mayúscula, una minúscula, un número y un símbolo. Evita combinaciones comunes que sean fáciles de adivinar.
           example: Ejemplo2026!Jj
         password_actual:
           type: string

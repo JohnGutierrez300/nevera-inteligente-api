@@ -7,7 +7,7 @@ const YAML = require('yamljs');
 const { createHmac, randomBytes, randomInt, randomUUID, timingSafeEqual } = require('node:crypto');
 const { isDeepStrictEqual } = require('node:util');
 const { isIP } = require('node:net');
-const { huella, protegerClave, verificarClave } = require('./credenciales');
+const { esClavePredecible, huella, protegerClave, verificarClave } = require('./credenciales');
 const { configurarCorreo, enviarCorreoRecuperacion, enviarCodigoEliminacion } = require('./correo-recuperacion');
 
 const raizProyecto = path.resolve(__dirname, '..');
@@ -387,6 +387,11 @@ const RESERVA_ULTIMO_INTENTO_MS = 30 * 1000;
 const MENSAJE_SESION_ACTIVA = 'Esta cuenta ya tiene una sesión activa. Cierra esa sesión para iniciar otra.';
 const CLAVE_SEGURA = /^(?=.*[a-z])(?=.*[A-Z])(?=.*[0-9])(?=.*[!@#$%^&*-])[A-Za-z0-9!@#$%^&*-]{8,128}$/;
 const REQUISITOS_CLAVE = 'Usa entre 8 y 128 caracteres, con una minúscula, una mayúscula, un número y un símbolo de !@#$%^&-*. Usa solo esos caracteres y evita los espacios.';
+function errorClaveNueva(clave) {
+  if (typeof clave !== 'string' || !CLAVE_SEGURA.test(clave)) return REQUISITOS_CLAVE;
+  if (esClavePredecible(clave)) return 'Esa contraseña es fácil de adivinar. Elige una combinación menos común.';
+  return null;
+}
 const NOMBRE_COOKIE = 'nevera_session';
 const ADMINISTRADORES_CATALOGO = new Set(
   (process.env.CATALOG_ADMIN_IDS ?? '').split(',').map(id => id.trim()).filter(Boolean)
@@ -404,7 +409,9 @@ function escribirCookieSesion(req, res, token, vence) {
 function exigirOrigenWeb(req) {
   const protocolo = opcionesCookieSesion(req).secure ? 'https' : 'http';
   const origen = `${protocolo}://${req.get('host')}`;
-  if (!URL.canParse(origen) || req.get('origin') !== new URL(origen).origin) {
+  const contexto = req.get('sec-fetch-site');
+  if ((contexto && contexto !== 'same-origin') ||
+      !URL.canParse(origen) || req.get('origin') !== new URL(origen).origin) {
     throw new ApiError(403, 'Abre la aplicación desde su dirección habitual e inténtalo de nuevo.');
   }
 }
@@ -853,9 +860,8 @@ app.post('/api/usuarios/restablecer-contrasena', async (req, res) => {
   if (!porEnlace && (!correoValido(email) || typeof codigo !== 'string' || !/^[0-9]{6}$/.test(codigo))) {
     throw new ApiError(400, 'Ingresa el correo de tu cuenta y el código de 6 dígitos.');
   }
-  if (typeof password !== 'string' || !CLAVE_SEGURA.test(password)) {
-    throw new ApiError(400, REQUISITOS_CLAVE);
-  }
+  const errorClave = errorClaveNueva(password);
+  if (errorClave) throw new ApiError(400, errorClave);
 
   const vigente = { recuperacion_vence: { $gt: new Date() } };
   const seleccion = '+password_hash +recuperacion_hash +recuperacion_codigo_hash';
@@ -991,9 +997,8 @@ app.post('/api/usuarios', async (req, res, next) => {
       return res.status(200).json(responseFormat(false, 'Ingresa el nombre de usuario y el correo electrónico.', null));
     }
 
-    if (typeof clave !== 'string' || !CLAVE_SEGURA.test(clave)) {
-      return res.status(200).json(responseFormat(false, REQUISITOS_CLAVE, null));
-    }
+    const errorClave = errorClaveNueva(clave);
+    if (errorClave) return res.status(200).json(responseFormat(false, errorClave, null));
 
     const passwordProtegida = await protegerClave(clave);
     const respuesta = await enTransaccion(async () => {
@@ -1021,11 +1026,11 @@ app.post('/api/usuarios', async (req, res, next) => {
 
 app.get('/api/usuarios', async (req, res, next) => {
   try {
-    const { busqueda } = req.query;
+    const busqueda = textoBusqueda(req.query.busqueda);
     const filtro = { _id: req.usuarioId };
 
-    if (busqueda && busqueda.trim() !== '') {
-      const patron = busqueda.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    if (busqueda?.trim()) {
+      const patron = escaparExpresionRegular(busqueda);
       filtro.$or = ['_id', 'nombre', 'email'].map(campo => ({ [campo]: { $regex: patron, $options: 'i' } }));
     }
 
@@ -1095,9 +1100,8 @@ app.put('/api/usuarios/:id', async (req, res, next) => {
     }
 
     if (clave !== undefined) {
-      if (typeof clave !== 'string' || !CLAVE_SEGURA.test(clave)) {
-        return res.status(200).json(responseFormat(false, REQUISITOS_CLAVE, null));
-      }
+      const errorClave = errorClaveNueva(clave);
+      if (errorClave) return res.status(200).json(responseFormat(false, errorClave, null));
     }
 
     if (clave !== undefined) datosActualizados.password_hash = await protegerClave(clave);
@@ -1451,23 +1455,33 @@ function opcionesPaginacion({ pagina, limite }) {
   const numero = Number(pagina ?? 1);
   const cantidad = Number(limite ?? 25);
   const salto = (numero - 1) * cantidad;
-  if (!Number.isSafeInteger(numero) || numero < 1 || !Number.isInteger(cantidad) ||
+  if (Array.isArray(pagina) || Array.isArray(limite) ||
+      !Number.isSafeInteger(numero) || numero < 1 || !Number.isInteger(cantidad) ||
       cantidad < 1 || cantidad > 100 || !Number.isSafeInteger(salto)) {
     throw new ApiError(400, 'La página debe ser positiva y el límite debe estar entre 1 y 100');
   }
   return { pagina: numero, limite: cantidad, salto };
 }
 
+function textoBusqueda(valor) {
+  if (valor !== undefined && (typeof valor !== 'string' || valor.length > 100)) {
+    throw new ApiError(400, 'Escribe una búsqueda de hasta 100 caracteres.');
+  }
+  return valor;
+}
+
+function escaparExpresionRegular(texto) {
+  return texto.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
 async function consultarLista(Modelo, query, campos, base = {}) {
   const filtro = { ...base };
-  if (query.busqueda !== undefined) {
-    if (typeof query.busqueda !== 'string' || query.busqueda.length > 100) {
-      throw new ApiError(400, 'Escribe una búsqueda de hasta 100 caracteres.');
-    }
-    const texto = query.busqueda.trim().normalize('NFD').replace(/\p{Diacritic}/gu, '').toLowerCase();
+  const busqueda = textoBusqueda(query.busqueda);
+  if (busqueda?.trim()) {
+    const texto = busqueda.trim().normalize('NFD').replace(/\p{Diacritic}/gu, '').toLowerCase();
     if (texto) {
       const letras = { a: '[aáàäâã]', e: '[eéèëê]', i: '[iíìïî]', o: '[oóòöôõ]', u: '[uúùüû]', n: '[nñ]' };
-      const patron = [...texto].map(letra => letras[letra] ?? letra.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('');
+      const patron = [...texto].map(letra => letras[letra] ?? escaparExpresionRegular(letra)).join('');
       const regex = new RegExp(patron, 'i');
       filtro.$or = campos.map(campo => ({ [campo]: regex }));
     }
@@ -1538,9 +1552,9 @@ app.get('/api/inventario', async (req, res, next) => {
     const { user_nombre, nevera_id, estado, vence_desde, vence_hasta, orden, busqueda } = req.query;
     exigirPropietario(req.usuarioId, user_nombre);
     const filtro = { user_nombre: req.usuarioId };
-    if (busqueda !== undefined) {
-      if (typeof busqueda !== 'string' || busqueda.length > 100) throw new ApiError(400, 'Escribe un nombre de producto válido.');
-      const texto = busqueda.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const criterio = textoBusqueda(busqueda);
+    if (criterio?.trim()) {
+      const texto = escaparExpresionRegular(criterio.trim());
       if (texto) {
         const patron = new RegExp(texto, 'i');
         filtro.producto_id = { $in: await Producto.distinct('_id', { $or: [{ _id: patron }, { nombre: patron }] }) };

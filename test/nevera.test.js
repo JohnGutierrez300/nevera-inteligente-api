@@ -1728,6 +1728,40 @@ test('CORS conserva el mismo origen y el límite de recuperación distingue IP c
   }
 });
 
+test('Las claves predecibles se rechazan al crear, cambiar y recuperar una contraseña', async () => {
+  const password = 'Password123!';
+  const cuenta = datosCuenta('7057');
+  const alta = await api('/usuarios', { method: 'POST', body: { ...cuenta, password } });
+  assert.equal(alta.success, false);
+  assert.match(alta.message, /fácil de adivinar/);
+  await correcto('/usuarios', { method: 'POST', body: cuenta });
+  const auth = await sesion(cuenta.id);
+  const cambio = await api('/usuarios/' + cuenta.id, {
+    ...auth, method: 'PUT', body: { password, password_actual: clave }
+  });
+  assert.equal(cambio.success, false);
+  assert.match(cambio.message, /fácil de adivinar/);
+  const recuperacion = await api('/usuarios/restablecer-contrasena', {
+    method: 'POST', body: { token: '0'.repeat(64), password }
+  });
+  assert.equal(recuperacion.status, 400);
+  assert.match(recuperacion.message, /fácil de adivinar/);
+  await correcto('/usuarios/me', auth);
+});
+
+test('Las búsquedas validan los parámetros y las sesiones web comprueban el contexto del navegador', async () => {
+  const consulta = await api('/usuarios?busqueda=uno&busqueda=dos', usuario);
+  assert.equal(consulta.status, 400);
+  assert.equal((await api('/productos?pagina=1&pagina=2')).status, 400);
+  assert.equal((await api('/productos?busqueda=' + 'a'.repeat(101))).status, 400);
+  const respuesta = await fetch(baseUrl + '/api/usuarios/login', {
+    method: 'POST',
+    headers: { Origin: baseUrl, 'Sec-Fetch-Site': 'cross-site', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ...datosCuenta('7058'), sesion_web: true })
+  });
+  assert.equal(respuesta.status, 403);
+});
+
 test('La ruta de salud detecta cuando MongoDB deja de responder', { timeout: 35_000 }, async () => {
   assert.equal((await api('/salud')).status, 200);
   await replica.stop();
