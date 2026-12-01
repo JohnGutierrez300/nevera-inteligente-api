@@ -426,8 +426,8 @@ paths:
         - bearerAuth: []
       tags: [Usuarios]
       operationId: deleteUser
-      summary: Eliminar un usuario (Bloqueado si tiene inventario, patrones predictivos o notificaciones)
-      description: Cuando la cuenta se puede eliminar, se cierran sus sesiones, su ID queda reservado y se conserva el historial de inventario.
+      summary: Eliminar la cuenta y sus datos privados
+      description: La operación elimina la cuenta, sus lotes e historial de inventario, planes, patrones, avisos y sesiones en una transacción. Se conserva el catálogo compartido y se reserva el ID retirado.
       requestBody:
         required: true
         content:

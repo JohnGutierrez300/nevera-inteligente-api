@@ -1320,6 +1320,13 @@ app.delete('/api/usuarios/:id', async (req, res) => {
   }
   const respuesta = await enTransaccion(async () => {
     if (!await Sesion.exists({ _id: req.sesion._id, ...filtroSesionVigente(new Date()) })) rechazarSesion(req, res);
+    const propietario = { user_nombre: req.usuarioId };
+    const planesPropios = await filtroPropietario(MealPrep, req.usuarioId);
+    await MealPrep.deleteMany(planesPropios);
+    await PatronPredictivo.deleteMany(propietario);
+    await Notificacion.deleteMany(propietario);
+    await Inventario.deleteMany(propietario);
+    await HistorialInventario.deleteMany(await filtroPropietario(HistorialInventario, req.usuarioId));
     const usuarioEliminado = await eliminarPorId(Usuario, req.params.id, filtro);
     await IdUsuarioRetirado.updateOne({ _id: usuarioEliminado._id }, { $setOnInsert: { _id: usuarioEliminado._id } }, { upsert: true });
     await Sesion.deleteMany({ usuario: req.usuarioId });

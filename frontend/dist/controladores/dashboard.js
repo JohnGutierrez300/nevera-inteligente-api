@@ -275,7 +275,7 @@ export function createDashboardController({
         if (getProfile() === account) onProfileSaved(response.data, true);
       }),
       onDelete: () => dialogs.confirm('¿Eliminar tu cuenta?',
-        'La API comprobará si tienes registros vinculados. Cuando se elimine la cuenta, se cerrarán sus sesiones y se conservará el historial. Esta acción no se puede deshacer.',
+        'Se eliminarán tu cuenta, los lotes de inventario, el historial, los planes de comida, los patrones y los avisos asociados. También se cerrarán tus sesiones. El catálogo compartido seguirá disponible. Esta acción es permanente.',
         'Eliminar cuenta', async verification => {
           const response = await model.account.remove(account._id, verification);
           if (getProfile() === account) onAccountDeleted(response.message);

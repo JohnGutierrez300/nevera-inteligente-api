@@ -720,7 +720,7 @@ test('Cambiar correo o contraseña requiere la contraseña actual con Bearer y c
   await correcto('/usuarios/login', { method: 'POST', body: { id: idCuenta, password: otraClave } });
 });
 
-test('Se aplican permisos, llaves foráneas y conservación de historial al borrar', async () => {
+test('El borrado de cuenta elimina sus datos privados y respeta el catálogo y las otras cuentas', async () => {
   const propietario = await sesion(idBorrado);
   const lote = await agregar({ ingrediente_nombre: 'Leche' }, propietario);
   for (const [recurso, body] of catalogo) {
@@ -752,15 +752,8 @@ test('Se aplican permisos, llaves foráneas y conservación de historial al borr
   const eliminarCuenta = { ...opcionBorrar, body: { nombre: datosCuenta(idBorrado).nombre, acepta_borrado: true, password_actual: clave } };
   assert.equal((await api(ruta, opcionBorrar)).status, 400);
   assert.equal((await api(ruta, { ...eliminarCuenta, body: { ...eliminarCuenta.body, password_actual: otraClave } })).status, 403);
-  const bloqueo = await api(ruta, eliminarCuenta);
-  assert.equal(bloqueo.status, 409);
-  assert.deepEqual(bloqueo.data.dependencias.map(dependencia => dependencia.coleccion).sort(),
-    ['inventario', 'notificaciones', 'patrones_predictivos']);
   assert.equal((await api('/patrones_predictivos/' + plan.patron_predictivo_id, opcionBorrar)).status, 409);
-  await correcto('/notificaciones/' + aviso._id, opcionBorrar);
-  await correcto('/meal_preps/' + plan._id, opcionBorrar);
-  await correcto('/patrones_predictivos/' + plan.patron_predictivo_id, opcionBorrar);
-  await correcto('/inventario/' + lote._id, opcionBorrar);
+  const lotesAjenos = await correcto('/inventario', usuario);
   await correcto(ruta, eliminarCuenta);
   assert.equal((await api('/usuarios/me', propietario)).status, 401);
   const repetido = await api('/usuarios', { method: 'POST', body: datosCuenta(idBorrado) });
@@ -768,9 +761,15 @@ test('Se aplican permisos, llaves foráneas y conservación de historial al borr
   assert.match(repetido.message, /no se puede reutilizar/);
   const cliente = await new MongoClient(mongoUri).connect();
   try {
-    const historial = await cliente.db().collection('historial_inventario')
-      .distinct('accion', { 'snapshot_datos.user_nombre': idBorrado });
-    assert.deepEqual(historial.sort(), ['CREADO', 'ELIMINADO']);
+    const db = cliente.db();
+    assert.equal(await db.collection('historial_inventario').countDocuments({ 'snapshot_datos.user_nombre': idBorrado }), 0);
+    assert.equal(await db.collection('inventario').countDocuments({ user_nombre: idBorrado }), 0);
+    assert.equal(await db.collection('notificaciones').countDocuments({ _id: new ObjectId(aviso._id) }), 0);
+    assert.equal(await db.collection('patrones_predictivos').countDocuments({ user_nombre: idBorrado }), 0);
+    assert.equal(await db.collection('meal_preps').countDocuments({ _id: new ObjectId(plan._id) }), 0);
+    assert.equal(await db.collection('sesiones').countDocuments({ usuario: idBorrado }), 0);
+    assert.deepEqual(await correcto('/inventario', usuario), lotesAjenos);
+    for (const [coleccion, { _id }] of catalogo) assert.ok(await db.collection(coleccion).findOne({ _id }));
   } finally {
     await cliente.close();
   }
@@ -1252,7 +1251,7 @@ test('La campana ofrece vista previa y la bandeja abierta se actualiza con sus f
   await pagina.waitForFunction(() => window.tonosNotificacion === 2);
 });
 
-test('Mi cuenta requiere el nombre exacto y respeta el bloqueo por dependencias al eliminar', { timeout: 35_000 }, async t => {
+test('Mi cuenta elimina sus lotes y conserva la confirmación con nombre exacto, contraseña o código', { timeout: 35_000 }, async t => {
   const idLibre = '7005';
   const idCuentaWeb = '7009';
   await correcto('/usuarios', { method: 'POST', body: datosCuenta(idLibre) });
@@ -1269,17 +1268,6 @@ test('Mi cuenta requiere el nombre exacto y respeta el bloqueo por dependencias 
   const eliminar = dialogo.getByRole('button', { name: 'Eliminar cuenta', exact: true });
 
   await entrar(pagina, idCuentaWeb);
-  await irACuenta();
-  await abrirConfirmacion();
-  await nombre.fill(datosCuenta(idCuentaWeb).nombre);
-  await dialogo.locator('#delete-password').fill(clave);
-  await dialogo.getByRole('checkbox').check();
-  await eliminar.click();
-  await pagina.getByText(/Registros vinculados.*inventario/).waitFor();
-  assert.ok(await dialogo.isVisible());
-  await dialogo.getByRole('button', { name: 'Cancelar', exact: true }).click();
-  assert.ok(await pagina.locator('#dashboard').isVisible());
-
   await pagina.getByRole('button', { name: 'Inventario', exact: true }).click();
   await pagina.getByRole('button', { name: 'Eliminar', exact: true }).click();
   const dialogoLote = pagina.getByRole('dialog', { name: '¿Estás seguro de eliminar este lote?' });
@@ -1287,7 +1275,14 @@ test('Mi cuenta requiere el nombre exacto y respeta el bloqueo por dependencias 
   assert.ok(await dialogoLote.getByRole('button', { name: 'Eliminar lote', exact: true }).isEnabled());
   await dialogoLote.getByRole('button', { name: 'Cancelar', exact: true }).click();
 
-  await pagina.getByRole('button', { name: 'Cerrar sesión' }).click();
+  await irACuenta();
+  await abrirConfirmacion();
+  await dialogo.getByText(/Se eliminarán tu cuenta, los lotes/).waitFor();
+  await nombre.fill(datosCuenta(idCuentaWeb).nombre);
+  await dialogo.locator('#delete-password').fill(clave);
+  await dialogo.getByRole('checkbox').check();
+  await eliminar.click();
+  await pagina.getByText('Usuario eliminado exitosamente', { exact: true }).waitFor();
   await entrar(pagina, idLibre);
   await irACuenta();
   await abrirConfirmacion();
