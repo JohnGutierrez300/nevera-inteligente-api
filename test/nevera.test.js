@@ -158,10 +158,30 @@ async function api(ruta, { method = 'GET', body, token, cookie, origin = baseUrl
 }
 
 async function correcto(ruta, opciones) {
+  if (ruta === '/usuarios' && opciones.method === 'POST') {
+    const email = opciones.body.email;
+    const solicitud = await api('/usuarios/solicitar-registro', { method: 'POST', body: { email } });
+    assert.equal(solicitud.status, 202, solicitud.message);
+    const codigo = await leerCodigoRegistro(email);
+    opciones = { ...opciones, body: { ...opciones.body, ...solicitud.data, codigo } };
+  }
   const respuesta = await api(ruta, opciones);
   assert.equal(respuesta.status, 200, respuesta.message);
   assert.equal(respuesta.success, true, respuesta.message);
   return respuesta.data;
+}
+
+async function leerCodigoRegistro(email) {
+  return esperar(() => {
+    for (const [i, raw] of correosEnviados.entries()) {
+      const mime = Buffer.from(raw, 'base64url').toString('utf8');
+      if (!mime.includes('Subject: Confirma tu correo en Nevera Inteligente') || !mime.includes(email)) continue;
+      const codigo = /^([0-9]{6})\r?$/m.exec(mime);
+      if (!codigo) continue;
+      correosEnviados.splice(i, 1);
+      return codigo[1];
+    }
+  }, 'No se recibió el código de registro.');
 }
 
 function datosCuenta(id) {
@@ -940,6 +960,10 @@ test('El registro muestra y valida cada requisito de contraseña mientras se esc
   await pagina.locator('#auth input[name=nombre]').fill(nombre);
   await pagina.locator('#auth input[name=email]').fill('registro-requisitos@example.test');
   await boton.click();
+  const verificar = pagina.locator('#verify-registration');
+  await verificar.locator('input[name=codigo]').fill(await leerCodigoRegistro('registro-requisitos@example.test'));
+  assert.equal((await api('/usuarios/login', { method: 'POST', body: { nombre, password } })).status, 401);
+  await verificar.getByRole('button', { name: 'Confirmar y crear cuenta' }).click();
   await pagina.getByText('Cuenta creada. Ya puedes iniciar sesión.', { exact: true }).waitFor();
   assert.ok(await reglas.isHidden());
   await pagina.reload();
@@ -1761,6 +1785,34 @@ test('Las búsquedas validan los parámetros y las sesiones web comprueban el co
   });
   assert.equal(respuesta.status, 403);
 });
+
+test('El registro requiere acceso al correo, limita el reenvío y consume el código al crear la cuenta', async () => {
+  const cuenta = datosCuenta('7058');
+  const registrar = body => api('/usuarios', { method: 'POST', body });
+  const solicitar = () => api('/usuarios/solicitar-registro', { method: 'POST', body: { email: cuenta.email } });
+  assert.equal((await registrar(cuenta)).status, 400);
+  const solicitud = await solicitar();
+  assert.equal(solicitud.status, 202, solicitud.message);
+  const codigo = await leerCodigoRegistro(cuenta.email);
+  assert.equal((await solicitar()).status, 429);
+  const incorrecto = codigo === '000000' ? '000001' : '000000';
+  assert.equal((await registrar({ ...cuenta, ...solicitud.data, codigo: incorrecto })).status, 400);
+  assert.equal((await registrar({ ...cuenta, email: emailAlternativo(cuenta.email), ...solicitud.data, codigo })).status, 400);
+  const cliente = await new MongoClient(mongoUri).connect();
+  try {
+    const db = cliente.db();
+    assert.equal(await db.collection('usuarios').countDocuments({ email: cuenta.email }), 0);
+    assert.equal((await registrar({ ...cuenta, ...solicitud.data, codigo })).success, true);
+    assert.equal(await db.collection('usuarios').countDocuments({ email: cuenta.email }), 1);
+    assert.equal(await db.collection('registros_pendientes').countDocuments({ _id: huella(cuenta.email) }), 0);
+  } finally {
+    await cliente.close();
+  }
+});
+
+function emailAlternativo(email) {
+  return 'otro-' + email;
+}
 
 test('La ruta de salud detecta cuando MongoDB deja de responder', { timeout: 35_000 }, async () => {
   assert.equal((await api('/salud')).status, 200);

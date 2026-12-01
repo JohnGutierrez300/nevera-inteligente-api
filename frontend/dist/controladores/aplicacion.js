@@ -54,11 +54,14 @@ export function startApp() {
     }
   });
   const notifications = createNotificationAlerts({ showUnread: app.showUnread, announce: app.showNotification });
+  let pendingRegistration;
   const session = createSessionView({
     onAuth: submitAuth,
+    onConfirmRegistration: confirmRegistration,
+    onResendRegistration: resendRegistration,
     onRecover: recoverPassword,
     onReset: resetPassword,
-    onBack: () => { recoveryToken = ''; },
+    onBack: () => { recoveryToken = ''; pendingRegistration = undefined; },
     onRetry: restoreSession
   });
   const inventory = createInventoryView({
@@ -134,10 +137,7 @@ export function startApp() {
     notice();
     try {
       if (registering) {
-        await model.account.register(credentials);
-        if (generation !== viewRequest) return;
-        session.setRegistration(false);
-        notice('Cuenta creada. Ya puedes iniciar sesión.');
+        await requestRegistration({ ...credentials, email: credentials.email.trim() });
         return;
       }
       notifications.enableSound();
@@ -155,6 +155,39 @@ export function startApp() {
         if (!registering && error.status === 409) session.clearLoginLock(credentials.nombre);
         notice(error);
       }
+    }
+  }
+
+  async function requestRegistration(credentials) {
+    const generation = viewRequest;
+    const response = await model.account.requestRegistrationCode(credentials.email);
+    if (generation !== viewRequest) return;
+    pendingRegistration = { ...credentials, verificacion_id: response.data.verificacion_id };
+    session.showRegistrationVerification(credentials.email);
+    notice(response.message);
+  }
+
+  async function resendRegistration() {
+    if (!pendingRegistration) return;
+    try {
+      await requestRegistration(pendingRegistration);
+    } catch (error) {
+      notice(error);
+    }
+  }
+
+  async function confirmRegistration({ codigo }) {
+    if (!pendingRegistration) return;
+    const generation = viewRequest;
+    try {
+      await model.account.register({ ...pendingRegistration, codigo });
+      if (generation !== viewRequest) return;
+      pendingRegistration = undefined;
+      session.setRegistration(false);
+      session.select('login');
+      notice('Cuenta creada. Ya puedes iniciar sesión.');
+    } catch (error) {
+      if (generation === viewRequest) notice(error);
     }
   }
 

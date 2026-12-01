@@ -34,9 +34,11 @@ function bindSubmit(form, buttons, send, { validate, blocked, done } = {}) {
 }
 
 
-export function createSessionView({ onAuth, onRecover, onReset, onBack, onRetry }) {
+export function createSessionView({ onAuth, onConfirmRegistration, onResendRegistration, onRecover, onReset, onBack, onRetry }) {
   const login = byId('login');
   const auth = byId('auth');
+  const verifyForm = byId('verify-registration');
+  const resendRegistration = byId('registration-resend');
   const forgotForm = byId('forgot-form');
   const resetForm = byId('reset-form');
   const retry = byId('retry-session');
@@ -58,7 +60,7 @@ export function createSessionView({ onAuth, onRecover, onReset, onBack, onRetry 
   const registerChecklist = createPasswordChecklist(byId('registration-password-rules'), password);
   const resetChecklist = createPasswordChecklist(byId('reset-password-rules'), resetPassword, resetConfirmation);
   resetChecklist.show(true);
-  const forms = { login: auth, forgot: forgotForm, reset: resetForm };
+  const forms = { login: auth, verify: verifyForm, forgot: forgotForm, reset: resetForm };
   const loginLocks = new Map();
   let lockTimer;
   let registering = false;
@@ -89,7 +91,7 @@ export function createSessionView({ onAuth, onRecover, onReset, onBack, onRetry 
     field(auth, 'email').disabled = !active;
     password.autocomplete = active ? 'new-password' : 'current-password';
     byId('auth-title').textContent = active ? 'Crear cuenta' : 'Iniciar sesión';
-    submit.textContent = active ? 'Crear cuenta' : 'Entrar';
+    submit.textContent = active ? 'Enviar código' : 'Entrar';
     toggle.textContent = active ? 'Volver al inicio de sesión' : 'Crear una cuenta';
     forgotToggle.hidden = active;
     updateAuthSubmit();
@@ -122,12 +124,29 @@ export function createSessionView({ onAuth, onRecover, onReset, onBack, onRetry 
   bindPasswords(auth);
   bindPasswords(resetForm);
   bindCodeInput(resetCode);
+  bindCodeInput(field(verifyForm, 'codigo'));
   const updateAuthSubmit = bindSubmit(auth, [submit, toggle, forgotToggle], fields => onAuth(fields, registering), {
     validate: () => !registering || registerChecklist.update(),
     blocked: updateLoginLock,
     done: () => { password.value = ''; }
   });
   bindSubmit(forgotForm, forgotForm.querySelectorAll('button'), onRecover);
+  bindSubmit(verifyForm, verifyForm.querySelectorAll('button'), onConfirmRegistration);
+  resendRegistration.addEventListener('click', async () => {
+    const buttons = [...verifyForm.querySelectorAll('button')];
+    for (const button of buttons) button.disabled = true;
+    try {
+      await onResendRegistration();
+    } finally {
+      for (const button of buttons) button.disabled = false;
+    }
+  });
+  byId('registration-back').addEventListener('click', () => {
+    onBack();
+    verifyForm.reset();
+    select('login', false);
+    field(auth, 'email').focus();
+  });
   const updateResetSubmit = bindSubmit(resetForm, resetForm.querySelectorAll('button'), onReset, {
     validate: resetChecklist.update
   });
@@ -164,6 +183,11 @@ export function createSessionView({ onAuth, onRecover, onReset, onBack, onRetry 
   return {
     select,
     setRegistration,
+    showRegistrationVerification(email) {
+      verifyForm.reset();
+      byId('registration-email').textContent = `Escribe el código que te enviamos a ${email}.`;
+      select('verify');
+    },
     showPasswordReset,
     blockLogin(name, seconds, lastAttempt = false) {
       const now = performance.now();

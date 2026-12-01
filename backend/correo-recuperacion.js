@@ -196,4 +196,21 @@ function enviarCodigoEliminacion(configuracion, email, codigo) {
   });
 }
 
-module.exports = { configurarCorreo, enviarCorreoRecuperacion, enviarCodigoEliminacion, solicitarTokenGmail };
+function enviarCodigoRegistro(configuracion, email, codigo, minutos) {
+  return enviarMensaje(configuracion, {
+    from: { name: 'Nevera Inteligente', address: configuracion.remitente },
+    to: { address: email, name: '' },
+    subject: 'Confirma tu correo en Nevera Inteligente',
+    text: `Ingresa este código para confirmar tu correo:\n\n${codigo}\n\nVence en ${minutos} minutos. Si no solicitaste una cuenta, ignora este correo.`,
+    html: htmlCodigo({
+      titulo: 'Confirma tu correo',
+      introduccion: 'Usa este código para terminar de crear tu cuenta en Nevera Inteligente.',
+      codigo, minutos,
+      instruccion: 'Ingresa el código en el formulario donde empezaste el registro.',
+      vencimiento: 'El código vence en',
+      aviso: 'Si no solicitaste una cuenta, ignora este correo.'
+    })
+  });
+}
+
+module.exports = { configurarCorreo, enviarCorreoRecuperacion, enviarCodigoEliminacion, enviarCodigoRegistro, solicitarTokenGmail };

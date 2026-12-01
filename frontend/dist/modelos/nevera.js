@@ -95,6 +95,7 @@ export function createModel(request) {
     account: {
       get: options => request('/usuarios/me', 'GET', undefined, options),
       register: fields => request('/usuarios', 'POST', fields),
+      requestRegistrationCode: email => request('/usuarios/solicitar-registro', 'POST', { email }),
       signIn: fields => request('/usuarios/login', 'POST', { ...fields, sesion_web: true }),
       signOut: () => request('/usuarios/logout', 'POST'),
       reportActivity: transcurrido_ms => request('/usuarios/actividad', 'POST', { transcurrido_ms }, { keepalive: true }),

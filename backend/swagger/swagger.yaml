@@ -212,12 +212,39 @@ paths:
         "429":
           $ref: '#/components/responses/LimiteSolicitudes'
 
+  /api/usuarios/solicitar-registro:
+    post:
+      tags: [Usuarios]
+      operationId: requestRegistrationCode
+      summary: Enviar un código de verificación para registrar una cuenta
+      description: El código dura 15 minutos. Para completar el registro, envía el código y el identificador recibido en POST /api/usuarios.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email]
+              properties:
+                email: { type: string, format: email }
+      responses:
+        "202":
+          description: Código enviado. El identificador devuelto en data.verificacion_id se necesita para crear la cuenta.
+        "400":
+          $ref: '#/components/responses/BadRequest'
+        "409":
+          description: El correo ya está registrado.
+        "429":
+          $ref: '#/components/responses/LimiteSolicitudes'
+        "503":
+          description: El servicio de correo no pudo enviar el código.
+
   /api/usuarios:
     post:
       tags: [Usuarios]
       operationId: createUser
       summary: Crear un nuevo usuario (Valida unicidad, ID numérico y contraseña segura)
-      description: Si omites el ID, la API asigna uno automáticamente. Los IDs de administrador se reservan para cuentas configuradas. Si el ID enviado pertenece a una cuenta eliminada o quedó en su historial, devuelve HTTP 200 con `success: false`.
+      description: La creación exige el código enviado al mismo correo y el identificador devuelto por POST /api/usuarios/solicitar-registro. Si omites el ID, la API asigna uno automáticamente. Los IDs de administrador se reservan para cuentas configuradas. Si el ID enviado pertenece a una cuenta eliminada o quedó en su historial, devuelve HTTP 200 con `success: false`.
       requestBody:
         required: true
         content:
@@ -1804,7 +1831,7 @@ components:
 
     UsuarioInput:
       type: object
-      required: [nombre, email, password]
+      required: [nombre, email, password, verificacion_id, codigo]
       properties:
         id:
           type: string
@@ -1818,6 +1845,12 @@ components:
           type: string
           format: email
           example: john.javier@example.com
+        verificacion_id:
+          type: string
+          pattern: '^[a-f0-9]{64}$'
+        codigo:
+          type: string
+          pattern: '^[0-9]{6}$'
         password:
           type: string
           format: password

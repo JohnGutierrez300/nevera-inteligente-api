@@ -78,6 +78,22 @@
         <button class="text-button" id="forgot-toggle" type="button">¿Olvidaste tu contraseña?</button>
         <button class="text-button" id="register-toggle" type="button">Crear una cuenta</button>
       </form>
+      <form id="verify-registration" class="panel" hidden>
+        <h2>Confirma tu correo</h2>
+        <p id="registration-email"></p>
+        <label>
+          Código de 6 dígitos
+          <span class="recovery-code">
+            <input name="codigo" type="text" inputmode="numeric" maxlength="6" pattern="[0-9]{6}" autocomplete="one-time-code" required>
+            <span class="recovery-code-digits" aria-hidden="true">
+              <span></span><span></span><span></span><span></span><span></span><span></span>
+            </span>
+          </span>
+        </label>
+        <button class="primary" type="submit">Confirmar y crear cuenta</button>
+        <button class="text-button" id="registration-resend" type="button">Solicitar otro código</button>
+        <button class="text-button" id="registration-back" type="button">Volver al registro</button>
+      </form>
       <form id="forgot-form" class="panel" hidden>
         <h2>Recuperar contraseña</h2>
         <label>Correo de tu cuenta<input name="email" type="email" maxlength="254" autocomplete="email" required></label>

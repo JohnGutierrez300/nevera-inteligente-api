@@ -8,7 +8,7 @@ const { createHmac, randomBytes, randomInt, randomUUID, timingSafeEqual } = requ
 const { isDeepStrictEqual } = require('node:util');
 const { isIP } = require('node:net');
 const { esClavePredecible, huella, protegerClave, verificarClave } = require('./credenciales');
-const { configurarCorreo, enviarCorreoRecuperacion, enviarCodigoEliminacion } = require('./correo-recuperacion');
+const { configurarCorreo, enviarCorreoRecuperacion, enviarCodigoEliminacion, enviarCodigoRegistro } = require('./correo-recuperacion');
 
 const raizProyecto = path.resolve(__dirname, '..');
 require('dotenv').config({ path: path.join(raizProyecto, '.env') });
@@ -39,6 +39,7 @@ app.use(cors((req, callback) => {
 
 const limitesPublicos = new Map([
   ['/api/usuarios', { maximo: 60, porOrigen: 20 }],
+  ['/api/usuarios/solicitar-registro', { maximo: 30, porOrigen: 15 }],
   ['/api/usuarios/login', { maximo: 120, porOrigen: 70 }],
   ['/api/usuarios/recuperar-contrasena', { maximo: 60, porOrigen: 20 }],
   ['/api/usuarios/restablecer-contrasena', { maximo: 120, porOrigen: 60 }]
@@ -125,6 +126,16 @@ const LimiteOrigen = mongoose.model('LimiteOrigen', new mongoose.Schema({
   total: Number,
   vence: { type: Date, expires: 0 }
 }, { collection: 'limites_origen', versionKey: false }));
+
+const RegistroPendiente = mongoose.model('RegistroPendiente', new mongoose.Schema({
+  _id: String,
+  destino: String,
+  solicitud: String,
+  codigoHash: String,
+  intentos: Number,
+  reenviarDesde: Date,
+  vence: { type: Date, expires: 0 }
+}, { collection: 'registros_pendientes', versionKey: false }));
 
 app.get('/api/salud', async (req, res) => {
   res.set('Cache-Control', 'no-store');
@@ -896,6 +907,72 @@ app.post('/api/usuarios/restablecer-contrasena', async (req, res) => {
   res.status(200).json(responseFormat(true, 'Contraseña actualizada. Ya puedes iniciar sesión.'));
 });
 
+const REGISTRO_MINUTOS = 15;
+const REGISTRO_REENVIO_MS = 2 * 60_000;
+const MENSAJE_CODIGO_REGISTRO = 'El código es incorrecto, venció o agotó sus intentos. Solicita otro código si es necesario.';
+
+function huellaCodigoRegistro(configuracion, solicitud, codigo) {
+  return createHmac('sha256', configuracion.oauth?.refresh_token ?? configuracion.clave)
+    .update(`nevera-registro:${solicitud}:${codigo}`).digest('hex');
+}
+
+app.post('/api/usuarios/solicitar-registro', async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  const email = typeof req.body?.email === 'string' ? req.body.email.trim() : '';
+  if (!correoValido(email)) throw new ApiError(400, 'Ingresa un correo electrónico válido.');
+  const configuracion = configurarCorreo();
+  if (!configuracion) throw new ApiError(503, 'La verificación de correo no está disponible en este momento.');
+  if (await Usuario.exists({ email })) throw new ApiError(409, 'El correo ya está registrado. Inicia sesión o recupera tu contraseña.');
+
+  const ahora = Date.now();
+  const _id = huella(email.toLowerCase());
+  const verificacion_id = randomBytes(32).toString('hex');
+  const solicitud = huella(verificacion_id);
+  const codigo = String(randomInt(1_000_000)).padStart(6, '0');
+  try {
+    await RegistroPendiente.updateOne({ _id, reenviarDesde: { $lte: new Date(ahora) } }, { $set: {
+      destino: huella(email), solicitud, codigoHash: huellaCodigoRegistro(configuracion, solicitud, codigo), intentos: 0,
+      reenviarDesde: new Date(ahora + REGISTRO_REENVIO_MS),
+      vence: new Date(ahora + REGISTRO_MINUTOS * 60_000)
+    } }, { upsert: true });
+  } catch (error) {
+    if (error.code !== 11000) throw error;
+    const pendiente = await RegistroPendiente.findById(_id).lean();
+    const espera = Math.max(1, Math.ceil(((pendiente?.reenviarDesde ?? ahora) - Date.now()) / 1000));
+    res.set('Retry-After', String(espera));
+    throw new ApiError(429, 'Ya se solicitó un código para ese correo. Espera antes de pedir otro.');
+  }
+
+  try {
+    await enviarCodigoRegistro(configuracion, email, codigo, REGISTRO_MINUTOS);
+  } catch (error) {
+    await RegistroPendiente.deleteOne({ _id, solicitud });
+    if (/^GMAIL_(?:TOKEN|ENVIO)_[1-5][0-9]{2}$/.test(error.code)) registrarErrorApi(randomUUID(), error.code, 503);
+    throw new ApiError(503, 'No pudimos enviar el código. Intenta nuevamente más tarde.');
+  }
+  res.status(202).json(responseFormat(true, 'Enviamos un código de verificación a tu correo.', { verificacion_id }));
+});
+
+async function comprobarCorreoRegistro(email, verificacion, codigo) {
+  if (typeof verificacion !== 'string' || !/^[a-f0-9]{64}$/.test(verificacion) ||
+      typeof codigo !== 'string' || !/^[0-9]{6}$/.test(codigo)) {
+    throw new ApiError(400, 'Solicita y escribe el código de verificación de tu correo.');
+  }
+  const configuracion = configurarCorreo();
+  if (!configuracion) throw new ApiError(503, 'La verificación de correo no está disponible en este momento.');
+  const filtro = { _id: huella(email.toLowerCase()), destino: huella(email), solicitud: huella(verificacion) };
+  const pendiente = await RegistroPendiente.findOneAndUpdate(
+    { ...filtro, vence: { $gt: new Date() }, intentos: { $lt: LIMITE_INTENTOS_CODIGO } },
+    { $inc: { intentos: 1 } }
+  ).lean();
+  const esperado = huellaCodigoRegistro(configuracion, filtro.solicitud, codigo);
+  if (!pendiente || !/^[a-f0-9]{64}$/.test(pendiente.codigoHash) ||
+      !timingSafeEqual(Buffer.from(pendiente.codigoHash, 'hex'), Buffer.from(esperado, 'hex'))) {
+    throw new ApiError(400, MENSAJE_CODIGO_REGISTRO);
+  }
+  return filtro;
+}
+
 app.use('/api', (req, res, next) => {
   const [, recurso, id] = req.path.toLowerCase().split('/');
   const privados = ['usuarios', 'inventario', 'historial_inventario', 'patrones_predictivos', 'meal_preps', 'notificaciones'];
@@ -980,7 +1057,7 @@ async function generarIdUsuario() {
 // 1. Usuarios
 app.post('/api/usuarios', async (req, res, next) => {
   try {
-    const { id, nombre: nombreEnviado, email: emailEnviado, password, password_hash } = req.body ?? {};
+    const { id, nombre: nombreEnviado, email: emailEnviado, password, password_hash, verificacion_id, codigo } = req.body ?? {};
     const nombre = typeof nombreEnviado === 'string' ? nombreEnviado.trim() : '';
     const email = typeof emailEnviado === 'string' ? emailEnviado.trim() : '';
     const clave = password ?? password_hash;
@@ -1000,10 +1077,9 @@ app.post('/api/usuarios', async (req, res, next) => {
     const errorClave = errorClaveNueva(clave);
     if (errorClave) return res.status(200).json(responseFormat(false, errorClave, null));
 
-    const passwordProtegida = await protegerClave(clave);
-    const respuesta = await enTransaccion(async () => {
-      const coincidencias = [{ nombre }, { email }];
-      if (idManual !== null) coincidencias.push({ _id: idManual });
+    const coincidencias = [{ nombre }, { email }];
+    if (idManual !== null) coincidencias.push({ _id: idManual });
+    async function conflictoRegistro() {
       const usuarioExistente = await Usuario.exists({ $or: coincidencias });
       if (usuarioExistente) {
         return responseFormat(false, 'El ID, nombre de usuario o correo electrónico ya se encuentran registrados.');
@@ -1013,6 +1089,18 @@ app.post('/api/usuarios', async (req, res, next) => {
       if (idManual !== null && await idUsuarioRetirado(idManual)) {
         return responseFormat(false, 'El ID pertenece a una cuenta anterior y no se puede reutilizar.');
       }
+      return null;
+    }
+
+    const conflicto = await conflictoRegistro();
+    if (conflicto) return res.status(200).json(conflicto);
+    const verificacion = await comprobarCorreoRegistro(email, verificacion_id, codigo);
+    const passwordProtegida = await protegerClave(clave);
+    const respuesta = await enTransaccion(async () => {
+      const conflictoActual = await conflictoRegistro();
+      if (conflictoActual) return conflictoActual;
+      const consumir = await RegistroPendiente.deleteOne({ ...verificacion, vence: { $gt: new Date() } });
+      if (!consumir.deletedCount) throw new ApiError(400, MENSAJE_CODIGO_REGISTRO);
 
       const idUsuario = idManual ?? await generarIdUsuario();
       const nuevoUsuario = await Usuario.create({ _id: idUsuario, nombre, email, password_hash: passwordProtegida });
