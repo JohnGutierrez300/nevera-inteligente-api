@@ -1177,3 +1177,25 @@ dialog::backdrop { background: #0d271f9e; backdrop-filter: blur(5px); }
   :root { --button-lift: 0px; }
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
+
+/* El bloque de bienvenida comparte el mismo eje que la marca. */
+body:has(#navigation[hidden]) .sidebar { align-items: center; justify-content: center; }
+body:has(#navigation[hidden]) main { padding-block: clamp(.75rem, 2vh, 2rem); }
+.welcome {
+  width: min(100%, 62rem);
+  min-height: 0;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: clamp(1.5rem, 5vw, 4rem);
+}
+.welcome > div { text-align: center; padding: 0; }
+.welcome > div > p, .welcome-image { margin-inline: auto; }
+.welcome h1 { font-size: clamp(3rem, min(6vw, 10vh), 6rem); }
+.welcome-image { height: clamp(6rem, 24vh, 16rem); }
+
+@media (max-width: 44rem) {
+  .welcome { max-width: 28rem; grid-template-columns: minmax(0, 1fr); gap: 1rem; }
+  .welcome > div { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: .35rem .75rem; text-align: left; }
+  .welcome h1 { margin: 0; font-size: clamp(2rem, 8vw, 3rem); }
+  .welcome > div > p { margin: 0; font-size: .95rem; line-height: 1.35; }
+  .welcome-image { grid-column: 2; grid-row: 1 / 3; width: clamp(4rem, 20vw, 7rem); height: 6rem; margin: 0; }
+}
