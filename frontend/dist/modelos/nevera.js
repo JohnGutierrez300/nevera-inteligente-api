@@ -65,6 +65,21 @@ function catalogPayload(kind, { nombre, ...details }) {
 
 export function createModel(request) {
   const read = async path => (await request(path)).data;
+  async function readPages(path) {
+    const first = await request(path);
+    if (!first.paginacion?.hay_siguiente) return first.data;
+    const items = [...first.data];
+    let page = first;
+    while (page.paginacion.hay_siguiente) {
+      const query = new URLSearchParams({
+        pagina: page.paginacion.pagina + 1,
+        limite: page.paginacion.limite
+      });
+      page = await request(path + '?' + query);
+      items.push(...page.data);
+    }
+    return items;
+  }
   const save = (path, id, payload) => id ? request(byId(path, id), 'PUT', payload) : request(path, 'POST', payload);
   const remove = (path, id) => request(byId(path, id), 'DELETE');
   let products;
@@ -74,7 +89,7 @@ export function createModel(request) {
       return products.result;
     }
     const entry = { expiresAt: null };
-    entry.result = read('/productos').then(items => {
+    entry.result = readPages('/productos').then(items => {
       entry.expiresAt = performance.now() + productReferenceMaxAgeMs;
       return items;
     }, error => {
@@ -114,7 +129,7 @@ export function createModel(request) {
       remove: id => remove('/inventario', id)
     },
     plans: {
-      list: () => read('/meal_preps'),
+      list: () => readPages('/meal_preps'),
       page: filters => request('/meal_preps?' + new URLSearchParams(filters)),
       get: id => read(byId('/meal_preps', id)),
       suggestions: () => read('/meal_preps/sugerencias'),
@@ -139,7 +154,7 @@ export function createModel(request) {
       get: id => read(byId('/historial_inventario', id))
     },
     catalog: {
-      list: kind => kind === 'productos' ? listProducts() : read('/' + kind),
+      list: kind => kind === 'productos' ? listProducts() : readPages('/' + kind),
       page: (kind, filters) => request('/' + kind + '?' + new URLSearchParams(filters)),
       productsForDisplay: () => listProducts(true),
       create: (kind, fields) => changeCatalog(kind, request('/' + kind, 'POST', catalogPayload(kind, fields))),

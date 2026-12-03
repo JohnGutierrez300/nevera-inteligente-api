@@ -253,9 +253,12 @@ export function createDashboardController({
     const account = getProfile();
     return view.profile(account, {
       onEdit: () => {
-        const editor = view.profileEditor(account);
+        const editor = view.profileEditor(account, model.account.requestRegistrationCode);
         edit(editor, async body => {
-          if (body.email.trim() !== account.email && !body.password_actual) throw new Error('Confirma tu contraseña actual para cambiar el correo.');
+          if (body.email.trim() !== account.email) {
+            body.verificacion_id = editor.verificationId();
+            if (!body.verificacion_id) throw new Error('Solicita un código para el nuevo correo.');
+          }
           try {
             const response = await model.account.update(account._id, body);
             if (getProfile()?._id === account._id) onProfileSaved(response.data, false);

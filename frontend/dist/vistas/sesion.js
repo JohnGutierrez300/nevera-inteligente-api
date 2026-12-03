@@ -48,8 +48,6 @@ export function createSessionView({ onAuth, onConfirmRegistration, onResendRegis
   const username = field(auth, 'nombre');
   const lockNotice = byId('login-lock');
   const lockTime = byId('login-lock-time');
-  const lastAttemptNotice = byId('login-last-attempt');
-  const recoveryLockNotice = byId('login-recovery-lock');
   const forgotEmail = field(forgotForm, 'email');
   const resetEmail = field(resetForm, 'email');
   const resetCode = field(resetForm, 'codigo');
@@ -68,19 +66,15 @@ export function createSessionView({ onAuth, onConfirmRegistration, onResendRegis
   function updateLoginLock() {
     clearTimeout(lockTimer);
     const name = username.value;
-    const lock = loginLocks.get(name);
-    const seconds = Math.ceil(((lock?.deadline ?? 0) - performance.now()) / 1000);
+    const seconds = Math.ceil(((loginLocks.get(name) ?? 0) - performance.now()) / 1000);
     const visible = !registering && !auth.hidden && !login.hidden;
-    const requiresRecovery = visible && lock?.requiresRecovery === true;
     const waiting = visible && seconds > 0;
-    lastAttemptNotice.hidden = !visible || waiting || requiresRecovery || !lock?.lastAttempt;
-    recoveryLockNotice.hidden = !requiresRecovery;
     lockNotice.hidden = !waiting;
     if (waiting) {
       lockTime.textContent = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
       lockTimer = setTimeout(updateAuthSubmit, 1000);
     }
-    return waiting || (requiresRecovery && !password.value);
+    return waiting;
   }
 
   function setRegistration(active) {
@@ -185,22 +179,16 @@ export function createSessionView({ onAuth, onConfirmRegistration, onResendRegis
     setRegistration,
     showRegistrationVerification(email) {
       verifyForm.reset();
-      byId('registration-email').textContent = `Escribe el código que te enviamos a ${email}.`;
+      byId('registration-email').textContent = `Si la dirección está disponible, recibirás un código en ${email}.`;
       select('verify');
     },
     showPasswordReset,
-    blockLogin(name, seconds, lastAttempt = false) {
+    blockLogin(name, seconds) {
       const now = performance.now();
-      for (const [key, lock] of loginLocks) {
-        if (lock.deadline <= now && !lock.lastAttempt) loginLocks.delete(key);
+      for (const [key, deadline] of loginLocks) {
+        if (deadline <= now) loginLocks.delete(key);
       }
-      loginLocks.set(name, {
-        deadline: now + seconds * 1000, lastAttempt: lastAttempt || loginLocks.get(name)?.lastAttempt
-      });
-      updateAuthSubmit();
-    },
-    requireRecovery(name) {
-      loginLocks.set(name, { requiresRecovery: true });
+      loginLocks.set(name, now + seconds * 1000);
       updateAuthSubmit();
     },
     clearLoginLock(name) {

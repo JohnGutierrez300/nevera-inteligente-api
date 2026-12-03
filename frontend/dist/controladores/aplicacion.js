@@ -148,9 +148,7 @@ export function startApp() {
     } catch (error) {
       if (generation !== viewRequest) return;
       if (!registering && error.status === 429 && Number.isSafeInteger(error.retryAfter) && error.retryAfter > 0) {
-        session.blockLogin(credentials.nombre, error.retryAfter, error.data?.ultimo_intento === true);
-      } else if (!registering && error.status === 423) {
-        session.requireRecovery(credentials.nombre);
+        session.blockLogin(credentials.nombre, error.retryAfter);
       } else {
         if (!registering && error.status === 409) session.clearLoginLock(credentials.nombre);
         notice(error);

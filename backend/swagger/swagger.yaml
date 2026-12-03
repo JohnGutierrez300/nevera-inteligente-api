@@ -58,7 +58,7 @@ paths:
       tags: [Usuarios]
       operationId: loginUser
       summary: Iniciar sesión web u obtener un token Bearer
-      description: Envía el nombre de usuario o su ID. Copia data.token y pégalo en el botón Authorize de Swagger. Cada cuenta admite una sesión activa que vence tras 7 minutos sin actividad. Cinco fallos en una ventana de cinco minutos inician una espera de cinco minutos completos desde el quinto fallo. Al terminar la espera hay un último intento. Si falla, el ingreso requiere restablecer la contraseña por correo. Se puede solicitar la recuperación desde el inicio de la espera.
+      description: Envía el nombre de usuario o su ID. Copia data.token y pégalo en el botón Authorize de Swagger. Cada cuenta admite una sesión activa que vence tras 7 minutos sin actividad. Se permiten hasta cinco intentos por cuenta en una ventana de cinco minutos. Si se agotan, el acceso vuelve a estar disponible automáticamente al terminar la ventana. Una contraseña válida que incumple los requisitos actuales debe restablecerse por correo.
       requestBody:
         required: true
         content:
@@ -110,14 +110,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ApiResponse'
-        "423":
-          description: La cuenta requiere recuperar la contraseña por correo antes de iniciar sesión.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ApiResponse'
         "429":
-          description: La cuenta está en espera, ya hay verificaciones en curso o el servicio alcanzó su límite de solicitudes. Retry-After indica el tiempo restante. En la espera de cinco minutos, data.ultimo_intento indica que queda un solo intento.
+          description: La cuenta está en espera, ya hay verificaciones en curso o el servicio alcanzó su límite de solicitudes. Retry-After indica el tiempo restante.
           headers:
             Retry-After:
               description: Segundos antes de intentar nuevamente.
@@ -216,8 +210,8 @@ paths:
     post:
       tags: [Usuarios]
       operationId: requestRegistrationCode
-      summary: Enviar un código de verificación para registrar una cuenta
-      description: El código dura 15 minutos. Para completar el registro, envía el código y el identificador recibido en POST /api/usuarios.
+      summary: Solicitar un código de verificación para un correo nuevo
+      description: El código dura 15 minutos. Envía el código y el identificador recibido al crear una cuenta o confirmar un cambio de correo.
       requestBody:
         required: true
         content:
@@ -229,15 +223,13 @@ paths:
                 email: { type: string, format: email }
       responses:
         "202":
-          description: Código enviado. El identificador devuelto en data.verificacion_id se necesita para crear la cuenta.
+          description: Solicitud aceptada. Si el correo está disponible, recibe un código. Usa data.verificacion_id junto con ese código.
         "400":
           $ref: '#/components/responses/BadRequest'
-        "409":
-          description: El correo ya está registrado.
         "429":
           $ref: '#/components/responses/LimiteSolicitudes'
         "503":
-          description: El servicio de correo no pudo enviar el código.
+          description: El servicio de correo de verificación no está configurado.
 
   /api/usuarios:
     post:
@@ -391,7 +383,7 @@ paths:
       tags: [Usuarios]
       operationId: updateUser
       summary: Actualizar un usuario (Nombre, correo o contraseña con validación de seguridad)
-      description: Confirma la contraseña actual al cambiar el correo o la contraseña, tanto con token Bearer como con la sesión web. Tras cambiar el usuario, espera 30 días para volver a cambiarlo. La respuesta indica la fecha en data.nombre_editable_desde.
+      description: Confirma la contraseña actual al cambiar el correo o la contraseña. Para cambiar el correo, envía también el identificador de verificación y el código recibido en el nuevo buzón. Tras cambiar el usuario, espera 30 días para volver a cambiarlo. La respuesta indica la fecha en data.nombre_editable_desde.
       requestBody:
         required: true
         content:
@@ -415,12 +407,8 @@ paths:
                 $ref: '#/components/schemas/ApiResponse'
         "409":
           description: El usuario está bloqueado temporalmente. data.nombre_editable_desde indica cuándo se puede volver a cambiar.
-        "423":
-          description: Si la cuenta agotó sus intentos de inicio de sesión, el cambio de contraseña requiere la recuperación por correo.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ApiResponse'
+        "429":
+          $ref: '#/components/responses/LimiteSolicitudes'
     delete:
       security:
         - bearerAuth: []
@@ -519,7 +507,7 @@ paths:
       tags: [Categorías]
       operationId: listCategories
       summary: Listar categorías
-      description: La respuesta incluye paginacion al enviar pagina o limite.
+      description: La respuesta incluye paginacion. El límite predeterminado es de 25.
       parameters:
         - $ref: '#/components/parameters/BusquedaListaQuery'
         - $ref: '#/components/parameters/PaginaQuery'
@@ -593,7 +581,7 @@ paths:
       tags: [Marcas]
       operationId: listBrands
       summary: Listar marcas
-      description: La respuesta incluye paginacion al enviar pagina o limite.
+      description: La respuesta incluye paginacion. El límite predeterminado es de 25.
       parameters:
         - $ref: '#/components/parameters/BusquedaListaQuery'
         - $ref: '#/components/parameters/PaginaQuery'
@@ -667,7 +655,7 @@ paths:
       tags: [Unidades de Medida]
       operationId: listUnits
       summary: Listar unidades de medida
-      description: La respuesta incluye paginacion al enviar pagina o limite.
+      description: La respuesta incluye paginacion. El límite predeterminado es de 25.
       parameters:
         - $ref: '#/components/parameters/BusquedaListaQuery'
         - $ref: '#/components/parameters/PaginaQuery'
@@ -741,7 +729,7 @@ paths:
       tags: [Ingredientes]
       operationId: listIngredients
       summary: Listar ingredientes
-      description: La respuesta incluye paginacion al enviar pagina o limite.
+      description: La respuesta incluye paginacion. El límite predeterminado es de 25.
       parameters:
         - $ref: '#/components/parameters/BusquedaListaQuery'
         - $ref: '#/components/parameters/PaginaQuery'
@@ -815,7 +803,7 @@ paths:
       tags: [Productos]
       operationId: listProducts
       summary: Listar productos con detalle de marca y categoría
-      description: La respuesta incluye paginacion al enviar pagina o limite.
+      description: La respuesta incluye paginacion. El límite predeterminado es de 25.
       parameters:
         - $ref: '#/components/parameters/BusquedaListaQuery'
         - $ref: '#/components/parameters/PaginaQuery'
@@ -929,7 +917,7 @@ paths:
         - $ref: '#/components/parameters/LimiteQuery'
       responses:
         "200":
-          description: Lista de lotes. Incluye `paginacion` cuando se envía `pagina` o `limite`.
+          description: Lista de lotes. Incluye `paginacion`. El límite predeterminado es de 25.
           content:
             application/json:
               schema:
@@ -1303,7 +1291,7 @@ paths:
       tags: [Planes de Comida (Meal Preps)]
       operationId: listMealPreps
       summary: Listar planes de comida
-      description: La respuesta incluye paginacion al enviar pagina o limite. Las respuestas paginadas incluyen patrones_en_uso de todos los planes de la cuenta.
+      description: La respuesta incluye paginacion. El límite predeterminado es de 25. Las respuestas paginadas incluyen patrones_en_uso de todos los planes de la cuenta.
       parameters:
         - $ref: '#/components/parameters/BusquedaListaQuery'
         - $ref: '#/components/parameters/PaginaQuery'
@@ -1416,7 +1404,7 @@ paths:
       tags: [Notificaciones]
       operationId: listNotifications
       summary: Listar notificaciones de la sesión
-      description: Ordena los avisos del más reciente al más antiguo. Los avisos desactualizados se conservan en el historial. La API incluye paginacion cuando se envía pagina o limite.
+      description: Ordena los avisos del más reciente al más antiguo. Los avisos desactualizados se conservan en el historial. La API incluye paginacion. El límite predeterminado es de 25.
       parameters:
         - $ref: '#/components/parameters/UsuarioIdQuery'
         - $ref: '#/components/parameters/PaginaQuery'
@@ -1430,7 +1418,7 @@ paths:
           schema: { type: string, enum: [sin_leer, leidas] }
       responses:
         "200":
-          description: Notificaciones de la sesión y datos de paginación cuando se solicita.
+          description: Notificaciones de la sesión y datos de paginación.
           content:
             application/json:
               schema:
@@ -1584,7 +1572,7 @@ components:
       name: pagina
       in: query
       schema: { type: integer, minimum: 1, default: 1 }
-      description: Número de página. La paginación se activa al enviar pagina o limite.
+      description: Número de página. El valor predeterminado es 1.
     LimiteQuery:
       name: limite
       in: query
@@ -1883,6 +1871,14 @@ components:
           format: password
           maxLength: 1024
           description: Contraseña actual de la cuenta. Obligatoria para cambiar el correo o la contraseña con cualquier tipo de sesión.
+
+        verificacion_id:
+          type: string
+          description: Identificador devuelto por la solicitud del código del nuevo correo.
+        codigo:
+          type: string
+          pattern: '^[0-9]{6}$'
+          description: Código de seis dígitos enviado al nuevo correo.
 
     CategoriaInput:
       type: object

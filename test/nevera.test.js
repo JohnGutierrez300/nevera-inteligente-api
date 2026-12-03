@@ -41,6 +41,7 @@ let salida = '';
 let admin;
 let usuario;
 const correosEnviados = [];
+const avisosCambioCorreo = [];
 const eventosGmail = [];
 
 function simularGmail() {
@@ -256,7 +257,14 @@ before(async () => {
     stdio: ['ignore', 'pipe', 'pipe', 'ipc']
   });
   servidor.on('message', mensaje => {
-    if (mensaje.raw) correosEnviados.push(mensaje.raw);
+    if (mensaje.raw) {
+      const contenido = Buffer.from(mensaje.raw, 'base64url').toString('utf8');
+      if (contenido.includes('Subject: Aviso de seguridad de Nevera Inteligente')) {
+        avisosCambioCorreo.push(contenido);
+      } else {
+        correosEnviados.push(mensaje.raw);
+      }
+    }
     if (mensaje.eventoGmail) eventosGmail.push(mensaje.eventoGmail);
   });
   for (const stream of [servidor.stdout, servidor.stderr]) {
@@ -304,7 +312,7 @@ test('El servidor publica la aplicación y los archivos de Swagger desde sus car
   }
 });
 
-test('El ingreso cuenta los fallos por cuenta y deja un intento tras cinco minutos completos', async t => {
+test('El ingreso limita los intentos por cuenta y vuelve a admitirlos al vencer la ventana', async t => {
   const reservado = await api('/usuarios', { method: 'POST', body: datosCuenta(idAdminReservado) });
   assert.equal(reservado.status, 403);
   assert.match(reservado.message, /reservado/);
@@ -334,15 +342,12 @@ test('El ingreso cuenta los fallos por cuenta y deja un intento tras cinco minut
   assert.equal((await fallar(0)).status, 401);
   await intentos.updateOne(filtro, { $set: { vence: new Date(Date.now() + 30_000) } });
   const simultaneos = await Promise.all(Array.from({ length: 5 }, (_, intento) => fallar(intento)));
-  assert.deepEqual(simultaneos.map(intento => intento.status).sort(), [401, 401, 401, 429, 429]);
-  assert.ok(simultaneos.some(intento => intento.status === 429 && /intentos fallidos/.test(intento.message)));
+  assert.deepEqual(simultaneos.map(intento => intento.status).sort(), [401, 401, 401, 401, 429]);
+  assert.ok(simultaneos.some(intento => intento.status === 429 && /Demasiados intentos/.test(intento.message)));
   const limitado = await entrar({ id, password: clave });
   assert.equal(limitado.status, 429);
-  assert.equal(limitado.data.ultimo_intento, true);
-  assert.ok(Number(limitado.retryAfter) >= 297 && Number(limitado.retryAfter) <= 300);
-  assert.equal((await intentos.findOne(filtro)).vence, undefined);
-
-  await intentos.updateOne(filtro, { $set: { bloqueado_hasta: new Date(0) } });
+  assert.ok(Number(limitado.retryAfter) > 0 && Number(limitado.retryAfter) <= 30);
+  await intentos.updateOne(filtro, { $set: { vence: new Date(0) } });
   assert.equal((await entrar({ nombre: cuenta.nombre, password: clave })).status, 200);
   assert.equal(await intentos.findOne(filtro), null);
 });
@@ -538,7 +543,7 @@ test('Inventario responde 400 por estados o fechas inválidos y solicitudes inco
   assert.equal((await correcto(ruta, { ...put, body: { fecha_vencimiento: null } })).fecha_vencimiento, null);
 });
 
-test('La paginación respeta filtros y orden y conserva la respuesta de las consultas sin paginar', async () => {
+test('La paginación respeta filtros y orden y aplica un límite de 25 por defecto', async () => {
   const url = '/inventario?nevera_id=PAGINACION&estado=EN_NEVERA&orden=vencimiento';
   const sinFecha = await agregar({ nevera_id: 'PAGINACION' });
   const conFecha = await agregar({ nevera_id: 'PAGINACION', fecha_vencimiento: '2032-03-01T15:00:00Z' });
@@ -546,7 +551,7 @@ test('La paginación respeta filtros y orden y conserva la respuesta de las cons
   await agregar({ nevera_id: 'PAGINACION' }, admin);
   const lista = await api(url, usuario);
   assert.deepEqual(lista.data.map(lote => lote._id), [conFecha._id, sinFecha._id]);
-  assert.ok(!Object.hasOwn(lista, 'paginacion'));
+  assert.equal(lista.paginacion.limite, 25);
   const primera = await api(url + '&limite=1', usuario);
   assert.deepEqual(primera.paginacion, { pagina: 1, limite: 1, hay_siguiente: true });
   assert.equal(primera.data[0]._id, conFecha._id);
@@ -696,10 +701,17 @@ test('Cambiar correo o contraseña requiere la contraseña actual con Bearer y c
   assert.ok(plazo > 30 * 86_400_000 - 5000 && plazo <= 30 * 86_400_000);
   assert.equal((await cambiarUsuario(' ' + perfil.nombre + ' ')).data.nombre_editable_desde, perfil.nombre_editable_desde);
   assert.equal((await cambiarUsuario('Cambio prematuro')).status, 409);
-  const actualizado = await correcto(ruta, {
-    ...bearer, method: 'PUT', body: { email, password_actual: clave }
-  });
+  const cambiarCorreo = body => api(ruta, { ...bearer, method: 'PUT', body: { email, password_actual: clave, ...body } });
+  assert.equal((await cambiarCorreo({})).status, 400);
+  const solicitud = await api('/usuarios/solicitar-registro', { method: 'POST', body: { email } });
+  assert.equal(solicitud.status, 202);
+  const codigo = await leerCodigoRegistro(email);
+  const cambio = await cambiarCorreo({ ...solicitud.data, codigo });
+  assert.equal(cambio.status, 200, cambio.message);
+  const actualizado = cambio.data;
   assert.equal(actualizado.email, email);
+  await esperar(() => avisosCambioCorreo.find(aviso => aviso.includes(datosCuenta(idCuenta).email)),
+    'No se notificó el cambio a la dirección anterior.');
   assert.equal(actualizado.nombre_editable_desde, perfil.nombre_editable_desde);
   const cliente = await new MongoClient(mongoUri).connect();
   try {
@@ -756,7 +768,13 @@ test('El borrado de cuenta elimina sus datos privados y respeta el catálogo y l
   const lotesAjenos = await correcto('/inventario', usuario);
   await correcto(ruta, eliminarCuenta);
   assert.equal((await api('/usuarios/me', propietario)).status, 401);
-  const repetido = await api('/usuarios', { method: 'POST', body: datosCuenta(idBorrado) });
+  const cuentaRetirada = datosCuenta(idBorrado);
+  const solicitudRetirada = await api('/usuarios/solicitar-registro', { method: 'POST', body: { email: cuentaRetirada.email } });
+  assert.equal(solicitudRetirada.status, 202);
+  const codigoRetirado = await leerCodigoRegistro(cuentaRetirada.email);
+  const repetido = await api('/usuarios', {
+    method: 'POST', body: { ...cuentaRetirada, ...solicitudRetirada.data, codigo: codigoRetirado }
+  });
   assert.equal(repetido.success, false);
   assert.match(repetido.message, /no se puede reutilizar/);
   const cliente = await new MongoClient(mongoUri).connect();
@@ -795,7 +813,7 @@ async function entrar(pagina, id, direccion) {
   await pagina.locator('#dashboard').waitFor();
 }
 
-test('El login muestra la espera y el último intento. El código por correo desbloquea la cuenta', { timeout: 55_000 }, async t => {
+test('El login muestra una espera temporal y el código por correo permite restablecer la contraseña', { timeout: 55_000 }, async t => {
   const cuenta = datosCuenta('7019');
   await correcto('/usuarios', { method: 'POST', body: cuenta });
   const sesionAnterior = await sesion(cuenta.id);
@@ -824,8 +842,8 @@ test('El login muestra la espera y el último intento. El código por correo des
     return respuesta.status();
   }
 
-  for (let intento = 1; intento <= 5; intento++) {
-    assert.equal(await enviarClave(otraClave), intento === 5 ? 429 : 401);
+  for (let intento = 1; intento <= 6; intento++) {
+    assert.equal(await enviarClave(otraClave), intento === 6 ? 429 : 401);
   }
   await aviso.waitFor();
   assert.match(await tiempo.textContent(), /^\d+:[0-5]\d$/);
@@ -848,24 +866,8 @@ test('El login muestra la espera y el último intento. El código por correo des
   assert.notEqual(await tiempo.textContent(), anterior);
   await pagina.clock.fastForward(300_000);
   assert.ok(await aviso.isHidden());
-  const ultimo = pagina.locator('#login-last-attempt');
-  await ultimo.waitFor();
   assert.equal(await enviarClave(clave), 429);
   await aviso.waitFor();
-
-  await intentos.updateOne(filtro, { $set: { bloqueado_hasta: new Date(0) } });
-  await pagina.clock.fastForward(300_000);
-  await ultimo.waitFor();
-  assert.equal(await enviarClave(otraClave), 423);
-  await pagina.locator('#login-recovery-lock').waitFor();
-  const bloqueada = await api('/usuarios/login', { method: 'POST', body: { id: cuenta.id, password: clave } });
-  assert.equal(bloqueada.status, 423);
-  assert.equal(bloqueada.retryAfter, null);
-  assert.equal((await intentos.findOne(filtro)).requiere_recuperacion, true);
-  const cambioDirecto = await api('/usuarios/' + cuenta.id, {
-    ...sesionAnterior, method: 'PUT', body: { password_actual: clave, password: otraClave }
-  });
-  assert.equal(cambioDirecto.status, 423);
 
   await pagina.locator('#forgot-toggle').click();
   await recuperacion.locator('input[name=email]').fill(cuenta.email);
@@ -972,6 +974,15 @@ test('El registro muestra y valida cada requisito de contraseña mientras se esc
   await boton.click();
   await pagina.getByRole('button', { name: 'Abrir menú', exact: true }).click();
   await pagina.locator('#navigation [data-view="profile"]').click();
+  await pagina.getByRole('button', { name: 'Editar perfil', exact: true }).click();
+  const perfilEditor = pagina.locator('#editor-form');
+  const nuevoCorreo = 'correo-verificado@example.test';
+  await perfilEditor.locator('input[name=email]').fill(nuevoCorreo);
+  await perfilEditor.getByRole('button', { name: 'Enviar código al nuevo correo' }).click();
+  await perfilEditor.locator('input[name=codigo]').fill(await leerCodigoRegistro(nuevoCorreo));
+  await perfilEditor.locator('input[name=password_actual]').fill(password);
+  await perfilEditor.getByRole('button', { name: 'Guardar', exact: true }).click();
+  await pagina.getByText(nuevoCorreo, { exact: true }).waitFor();
   await pagina.getByRole('button', { name: 'Cambiar contraseña', exact: true }).click();
   const editor = pagina.locator('#editor-form');
   const guardar = editor.getByRole('button', { name: 'Guardar', exact: true });
@@ -1515,8 +1526,9 @@ test('El enlace y el código vencen juntos y solo uno puede restablecer la contr
   await correcto('/usuarios', { method: 'POST', body: cuenta });
   const ingresar = password => api('/usuarios/login', { method: 'POST', body: { id: cuenta.id, password } });
   for (let intento = 1; intento <= 5; intento++) {
-    assert.equal((await ingresar(otraClave)).status, intento === 5 ? 429 : 401);
+    assert.equal((await ingresar(otraClave)).status, 401);
   }
+  assert.equal((await ingresar(clave)).status, 429);
 
   const respuesta = await api('/usuarios/recuperar-contrasena', { method: 'POST', body: { email: cuenta.email } });
   assert.equal(respuesta.status, 202);
@@ -1702,17 +1714,31 @@ test('El resumen de inventario cuenta los lotes activos del usuario y limita sus
   assert.ok(vencimientos.slice(1).every(item => item.producto_nombre === 'Leche de prueba' && !item.vencido));
 });
 
-test('El inicio de sesión migra contraseñas en texto y hashes anteriores sin cambiar la clave', async () => {
+test('El acceso rechaza credenciales heredadas inseguras y migra hashes scrypt válidos', async () => {
   const cliente = await new MongoClient(mongoUri).connect();
   try {
     const usuarios = cliente.db().collection('usuarios');
     const sal = 'a'.repeat(32);
     const anterior = 'scrypt$' + sal + '$' + scryptSync(clave, sal, 64).toString('hex');
+    const debil = 'debil';
+    const cuentaDebil = datosCuenta('7099');
+    await usuarios.insertOne({ _id: cuentaDebil.id, nombre: cuentaDebil.nombre, email: cuentaDebil.email,
+      password_hash: await protegerClave(debil) });
+    const ingresoDebil = await api('/usuarios/login', {
+      method: 'POST', body: { id: cuentaDebil.id, password: debil }
+    });
+    assert.equal(ingresoDebil.status, 403);
+    assert.match(ingresoDebil.message, /Restablece tu contraseña/);
     for (const [id, password_hash] of [['7055', clave], ['7056', anterior]]) {
       const { nombre, email } = datosCuenta(id);
       await usuarios.insertOne({ _id: id, nombre, email, password_hash });
-      const auth = await sesion(id);
-      await correcto('/usuarios/me', auth);
+      const ingreso = await api('/usuarios/login', { method: 'POST', body: { id, password: clave } });
+      if (password_hash === clave) {
+        assert.equal(ingreso.status, 401);
+        continue;
+      }
+      assert.equal(ingreso.status, 200, ingreso.message);
+      await correcto('/usuarios/me', { token: ingreso.data.token });
       assert.match((await usuarios.findOne({ _id: id })).password_hash, /^scrypt\$v2\$/);
     }
   } finally {

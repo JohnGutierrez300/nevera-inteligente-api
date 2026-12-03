@@ -321,7 +321,7 @@ function catalog(kind, items, admin, { onSelect, onAdd, onDelete, choices, filte
   return group('panel-content', tabs, body);
 }
 
-function profileEditor(account) {
+function profileEditor(account, requestCode) {
   const name = labelInput('Usuario', 'nombre', {
     required: true, value: account.nombre, autocomplete: 'username'
   });
@@ -341,7 +341,44 @@ function profileEditor(account) {
   const password = labelInput('Contraseña actual (para cambiar el correo)', 'password_actual', {
     type: 'password', autocomplete: 'current-password'
   });
-  return { title: 'Editar perfil', fields: [name.wrapper, hint, email.wrapper, password.wrapper], updateName };
+  const code = labelInput('Código del nuevo correo', 'codigo', {
+    inputMode: 'numeric', autocomplete: 'one-time-code', maxLength: 6, pattern: '[0-9]{6}'
+  });
+  const status = element('p', '', 'muted');
+  status.setAttribute('role', 'status');
+  let verification;
+  const send = action('Enviar código al nuevo correo', async () => {
+    if (!email.input.reportValidity() || email.input.value.trim() === account.email) return;
+    const destination = email.input.value.trim();
+    send.disabled = true;
+    try {
+      const result = await requestCode(destination);
+      if (email.input.value.trim() !== destination) return;
+      verification = result.data.verificacion_id;
+      status.textContent = result.message;
+      code.input.focus();
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      send.disabled = false;
+    }
+  });
+  const verificationFields = group('email-verification', password.wrapper, send, status, code.wrapper);
+  function updateEmail() {
+    const changed = email.input.value.trim() !== account.email;
+    verification = undefined;
+    status.textContent = code.input.value = '';
+    verificationFields.hidden = !changed;
+    code.input.required = password.input.required = changed;
+  }
+  email.input.addEventListener('input', updateEmail);
+  updateEmail();
+  return {
+    title: 'Editar perfil',
+    fields: [name.wrapper, hint, email.wrapper, verificationFields],
+    updateName,
+    verificationId: () => verification
+  };
 }
 
 function passwordEditor() {

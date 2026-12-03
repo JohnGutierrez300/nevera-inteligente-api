@@ -7,8 +7,8 @@ const YAML = require('yamljs');
 const { createHmac, randomBytes, randomInt, randomUUID, timingSafeEqual } = require('node:crypto');
 const { isDeepStrictEqual } = require('node:util');
 const { isIP } = require('node:net');
-const { esClavePredecible, huella, protegerClave, verificarClave } = require('./credenciales');
-const { configurarCorreo, enviarCorreoRecuperacion, enviarCodigoEliminacion, enviarCodigoRegistro } = require('./correo-recuperacion');
+const { esClavePredecible, formatoCredencialReconocido, huella, protegerClave, verificarClave } = require('./credenciales');
+const { configurarCorreo, enviarCorreoRecuperacion, enviarCodigoEliminacion, enviarCodigoRegistro, avisarCambioCorreo } = require('./correo-recuperacion');
 
 const raizProyecto = path.resolve(__dirname, '..');
 require('dotenv').config({ path: path.join(raizProyecto, '.env') });
@@ -49,36 +49,33 @@ app.use(async (req, res, next) => {
   const limite = req.method === 'POST' && limitesPublicos.get(ruta);
   if (!limite) return next();
   const ahora = Date.now();
-  if (limite.vence > ahora && limite.total >= limite.maximo) return rechazarLimitePublico(res, limite.vence, ahora);
-
   const origen = isIP(req.ip) ? req.ip : req.socket.remoteAddress;
   const ventana = Math.floor(ahora / 60_000);
   const vence = (ventana + 1) * 60_000;
-  const _id = huella(`${ruta}:${origen}:${ventana}`);
-  const incremento = { $inc: { total: 1 }, $setOnInsert: { vence: new Date(vence) } };
-  let registro;
-  try {
-    registro = await LimiteOrigen.findOneAndUpdate({ _id }, incremento, { upsert: true, returnDocument: 'after' }).lean();
-  } catch (error) {
-    if (error.code !== 11000) throw error;
-    registro = await LimiteOrigen.findOneAndUpdate({ _id }, incremento, { returnDocument: 'after' }).lean();
+  const totalOrigen = await incrementarLimite(huella(`${ruta}:${origen}:${ventana}`), vence);
+  if (totalOrigen > limite.porOrigen) {
+    if (totalOrigen === limite.porOrigen + 1) registrarEventoSeguridad('limite_publico');
+    return rechazarLimitePublico(res, vence, Date.now());
   }
-  const terminado = Date.now();
-  if (registro.total > limite.porOrigen && vence > terminado) {
-    if (registro.total === limite.porOrigen + 1) registrarEventoSeguridad('limite_publico');
-    return rechazarLimitePublico(res, vence, terminado);
-  }
-  if (!limite.vence || limite.vence <= terminado) {
-    limite.vence = terminado + 60_000;
-    limite.total = 0;
-  }
-  if (limite.total >= limite.maximo) return rechazarLimitePublico(res, limite.vence, terminado);
-  limite.total++;
+  const totalGlobal = await incrementarLimite(huella(`global:${ruta}:${ventana}`), vence);
+  if (totalGlobal > limite.maximo) return rechazarLimitePublico(res, vence, Date.now());
   next();
 });
 
+async function incrementarLimite(_id, vence) {
+  const incremento = { $inc: { total: 1 }, $setOnInsert: { vence: new Date(vence) } };
+  const actualizar = () => LimiteOrigen.findOneAndUpdate({ _id }, incremento, {
+    upsert: true, returnDocument: 'after'
+  }).lean();
+  const registro = await actualizar().catch(error => {
+    if (error.code === 11000) return actualizar();
+    throw error;
+  });
+  return registro.total;
+}
+
 function rechazarLimitePublico(res, vence, ahora) {
-  res.set({ 'Retry-After': String(Math.ceil((vence - ahora) / 1000)), 'Cache-Control': 'no-store' });
+  res.set({ 'Retry-After': String(Math.max(1, Math.ceil((vence - ahora) / 1000))), 'Cache-Control': 'no-store' });
   return res.status(429).json(responseFormat(false, 'El servicio está recibiendo demasiadas solicitudes. Inténtalo más tarde.'));
 }
 app.use(express.json());
@@ -112,7 +109,7 @@ mongoose.set('transactionAsyncLocalStorage', true);
 const conexion = mongoose.connect(process.env.MONGO_URI);
 conexion
   .then(() => console.log('Base de datos conectada exitosamente a MongoDB Atlas: nevera_inteligente'))
-  .catch((err) => console.error('Error al conectar a MongoDB:', err));
+  .catch(() => console.error('No se pudo conectar a MongoDB.'));
 
 // Estructura unificada de respuesta de la API (Single Return)
 const responseFormat = (success, message, data = null) => ({
@@ -293,12 +290,8 @@ Sesion.schema.index({ usuario: 1, credencial: 1, vence: -1, _id: 1 });
 const IntentoIngreso = mongoose.model('IntentoIngreso', new mongoose.Schema({
   _id: String,
   intentos: Number,
-  fallidos: Number,
   ventana: String,
   vence: { type: Date, expires: 0 },
-  bloqueado_hasta: Date,
-  ultimo_intento_vence: Date,
-  requiere_recuperacion: Boolean
 }, { collection: 'intentos_ingreso', versionKey: false }));
 
 const BloqueoMutaciones = mongoose.model('BloqueoMutaciones', new mongoose.Schema({
@@ -392,9 +385,8 @@ const DURACION_SESION_MS = 24 * 60 * 60 * 1000;
 const DURACION_SESION_WEB_MS = 30 * DURACION_SESION_MS;
 const INACTIVIDAD_SESION_MS = 7 * 60 * 1000;
 const LIMITE_INTENTOS_INGRESO = 5;
-const VENTANA_INGRESO_MS = 5 * 60 * 1000;
+const hashIngresoFicticio = protegerClave(randomBytes(32).toString('hex'));
 const BLOQUEO_INGRESO_MS = 5 * 60 * 1000;
-const RESERVA_ULTIMO_INTENTO_MS = 30 * 1000;
 const MENSAJE_SESION_ACTIVA = 'Esta cuenta ya tiene una sesión activa. Cierra esa sesión para iniciar otra.';
 const CLAVE_SEGURA = /^(?=.*[a-z])(?=.*[A-Z])(?=.*[0-9])(?=.*[!@#$%^&*-])[A-Za-z0-9!@#$%^&*-]{8,128}$/;
 const REQUISITOS_CLAVE = 'Usa entre 8 y 128 caracteres, con una minúscula, una mayúscula, un número y un símbolo de !@#$%^&-*. Usa solo esos caracteres y evita los espacios.';
@@ -462,9 +454,6 @@ function buscarSesionActiva(usuario, credencial, ahora) {
 
 function extenderActividad(sesion, ahora, transcurridoMs = 0) {
   const fechas = { actividad_hasta: new Date(ahora.getTime() + INACTIVIDAD_SESION_MS - transcurridoMs) };
-  if (sesion.web === true && sesion.vence - ahora <= DURACION_SESION_WEB_MS - DURACION_SESION_MS) {
-    fechas.vence = new Date(ahora.getTime() + DURACION_SESION_WEB_MS);
-  }
   return Sesion.findOneAndUpdate(
     { _id: sesion._id, ...filtroSesionVigente(ahora) },
     { $max: fechas },
@@ -496,7 +485,7 @@ async function autenticar(req, res, next) {
     Usuario.findById(sesion.usuario).select('+password_hash +revision_notificaciones +nombre_editable_desde').lean(),
     buscarSesionActiva(sesion.usuario, sesion.credencial, ahora)
   ]) : [];
-  const credencialValida = typeof usuario?.password_hash === 'string' && huella(usuario.password_hash) === sesion.credencial;
+  const credencialValida = formatoCredencialReconocido(usuario?.password_hash) && huella(usuario.password_hash) === sesion.credencial;
   if (!credencialValida || activa?._id !== sesion._id) rechazarSesion(req, res);
 
   req.usuarioId = usuario._id;
@@ -577,84 +566,29 @@ function llaveIngreso(usuario) {
   return huella(`${usuario._id}:${usuario.password_hash}`);
 }
 
-function exigirRecuperacionIngreso() {
-  throw new ApiError(423, 'La cuenta está bloqueada. Usa «¿Olvidaste tu contraseña?» para recuperarla.');
-}
-
-function rechazarIngreso(res, bloqueadoHasta) {
-  const segundos = bloqueadoHasta ? Math.max(1, Math.ceil((bloqueadoHasta - Date.now()) / 1000)) : 1;
-  const motivo = bloqueadoHasta ? 'Demasiados intentos fallidos.' : 'Hay intentos de inicio de sesión en curso.';
-  const unidad = segundos === 1 ? 'segundo' : 'segundos';
+function rechazarIngreso(res, hasta) {
+  const segundos = Math.max(1, Math.ceil((hasta - Date.now()) / 1000));
   res.set('Retry-After', String(segundos));
-  throw new ApiError(429, `${motivo} Inténtalo nuevamente en ${segundos} ${unidad}.`,
-    bloqueadoHasta ? { ultimo_intento: true } : null);
+  throw new ApiError(429, `Demasiados intentos. Inténtalo nuevamente en ${segundos} segundos.`);
 }
 
 async function reservarIntentoIngreso(llave, res) {
   const ahora = new Date();
-  const ventana = randomUUID();
-  const intentos = { $ifNull: ['$intentos', 0] };
-  const fallidos = { $ifNull: ['$fallidos', intentos] };
-  const ingresoNormal = { $eq: [{ $ifNull: ['$bloqueado_hasta', null] }, null] };
-  const nuevaVentana = { $and: [ingresoNormal, { $lte: [{ $ifNull: ['$vence', new Date(0)] }, ahora] }] };
-  const bloqueoAnterior = { $and: [ingresoNormal, { $gt: ['$vence', ahora] }, { $gte: [fallidos, LIMITE_INTENTOS_INGRESO] }] };
-  const siguienteIntento = { $min: [{ $add: [intentos, 1] }, LIMITE_INTENTOS_INGRESO + 1] };
-  const cambios = [
-    // Conserva las esperas que estaban vigentes antes de incorporar el último intento.
-    { $set: {
-      bloqueado_hasta: { $cond: [bloqueoAnterior, '$vence', '$bloqueado_hasta'] },
-      vence: { $cond: [bloqueoAnterior, '$$REMOVE', '$vence'] }
-    } },
-    { $set: {
-      ventana: { $cond: [nuevaVentana, ventana, { $ifNull: ['$ventana', ventana] }] },
-      vence: { $cond: [nuevaVentana, new Date(ahora.getTime() + VENTANA_INGRESO_MS), '$vence'] },
-      intentos: { $cond: [ingresoNormal, { $cond: [nuevaVentana, 1, siguienteIntento] }, '$intentos'] },
-      fallidos: { $cond: [nuevaVentana, 0, fallidos] }
-    } }
-  ];
-  const guardar = () => IntentoIngreso.findOneAndUpdate({ _id: llave }, cambios, {
+  const nueva = { $lte: [{ $ifNull: ['$vence', new Date(0)] }, ahora] };
+  const reserva = [{ $set: {
+    ventana: { $cond: [nueva, randomUUID(), '$ventana'] },
+    intentos: { $cond: [nueva, 1, { $min: [LIMITE_INTENTOS_INGRESO + 1, { $add: ['$intentos', 1] }] }] },
+    vence: { $cond: [nueva, new Date(ahora.getTime() + BLOQUEO_INGRESO_MS), '$vence'] }
+  } }];
+  const guardar = () => IntentoIngreso.findOneAndUpdate({ _id: llave }, reserva, {
     upsert: true, returnDocument: 'after', updatePipeline: true
   }).lean();
   const intento = await guardar().catch(error => {
     if (error.code === 11000) return guardar();
     throw error;
   });
-  if (intento.requiere_recuperacion) exigirRecuperacionIngreso();
-  if (intento.bloqueado_hasta) {
-    if (intento.bloqueado_hasta > ahora) rechazarIngreso(res, intento.bloqueado_hasta);
-    const ultimo = await IntentoIngreso.findOneAndUpdate({
-      _id: llave,
-      ventana: intento.ventana,
-      requiere_recuperacion: { $ne: true },
-      $or: [{ ultimo_intento_vence: { $exists: false } }, { ultimo_intento_vence: { $lte: ahora } }]
-    }, { $set: { ventana, ultimo_intento_vence: new Date(ahora.getTime() + RESERVA_ULTIMO_INTENTO_MS) } }, {
-      returnDocument: 'after'
-    }).lean();
-    if (!ultimo) rechazarIngreso(res);
-    return ultimo;
-  }
-  if (intento.intentos > LIMITE_INTENTOS_INGRESO) rechazarIngreso(res);
+  if (intento.intentos > LIMITE_INTENTOS_INGRESO) rechazarIngreso(res, intento.vence);
   return intento;
-}
-
-async function registrarFalloIngreso(res, registro, ultimo) {
-  if (ultimo) {
-    const cambio = await IntentoIngreso.updateOne(registro, {
-      $set: { requiere_recuperacion: true }, $unset: { ultimo_intento_vence: 1 }
-    });
-    if (cambio.matchedCount) exigirRecuperacionIngreso();
-  } else {
-    const limiteAlcanzado = { $gte: ['$fallidos', LIMITE_INTENTOS_INGRESO] };
-    const intento = await IntentoIngreso.findOneAndUpdate(registro, [
-      { $set: { fallidos: { $add: ['$fallidos', 1] } } },
-      { $set: {
-        bloqueado_hasta: { $cond: [limiteAlcanzado, new Date(Date.now() + BLOQUEO_INGRESO_MS), '$bloqueado_hasta'] },
-        vence: { $cond: [limiteAlcanzado, '$$REMOVE', '$vence'] }
-      } }
-    ], { returnDocument: 'after', updatePipeline: true }).lean();
-    if (intento?.bloqueado_hasta) rechazarIngreso(res, intento.bloqueado_hasta);
-  }
-  throw new ApiError(401, 'Credenciales inválidas');
 }
 
 // ==========================================
@@ -738,14 +672,18 @@ app.post('/api/usuarios/login', async (req, res) => {
   const usuario = filtro && typeof clave === 'string' && clave.length <= 1024
     ? await Usuario.findOne(filtro).select('+password_hash +nombre_editable_desde')
     : null;
-  if (typeof usuario?.password_hash !== 'string') throw new ApiError(401, 'Credenciales inválidas');
-  const llaveIntento = llaveIngreso(usuario);
+  if (typeof clave !== 'string' || clave.length > 1024 || !filtro) throw new ApiError(401, 'Credenciales inválidas');
+  const llaveIntento = usuario
+    ? llaveIngreso(usuario)
+    : huella(`ingreso-desconocido:${JSON.stringify(filtro)}`);
   const intento = await reservarIntentoIngreso(llaveIntento, res);
-  const registroIntento = { _id: llaveIntento, ventana: intento.ventana };
-  const resultado = await verificarClave(clave, usuario.password_hash);
-  if (!resultado.valida) return registrarFalloIngreso(res, registroIntento, Boolean(intento.bloqueado_hasta));
-  const reinicio = await IntentoIngreso.deleteOne(registroIntento);
-  if (intento.bloqueado_hasta && !reinicio.deletedCount) throw new ApiError(401, 'Vuelve a iniciar sesión');
+  const credencialReconocida = formatoCredencialReconocido(usuario?.password_hash);
+  const resultado = await verificarClave(clave, credencialReconocida ? usuario.password_hash : await hashIngresoFicticio);
+  if (!credencialReconocida || !resultado.valida) throw new ApiError(401, 'Credenciales inválidas');
+  await IntentoIngreso.deleteOne({ _id: llaveIntento, ventana: intento.ventana });
+  if (errorClaveNueva(clave)) {
+    throw new ApiError(403, 'Restablece tu contraseña por correo para cumplir los requisitos actuales.');
+  }
 
   const web = sesion_web === true;
   const tokenActual = web ? tokenCookie(req) : null;
@@ -922,12 +860,13 @@ app.post('/api/usuarios/solicitar-registro', async (req, res) => {
   if (!correoValido(email)) throw new ApiError(400, 'Ingresa un correo electrónico válido.');
   const configuracion = configurarCorreo();
   if (!configuracion) throw new ApiError(503, 'La verificación de correo no está disponible en este momento.');
-  if (await Usuario.exists({ email })) throw new ApiError(409, 'El correo ya está registrado. Inicia sesión o recupera tu contraseña.');
 
   const ahora = Date.now();
   const _id = huella(email.toLowerCase());
   const verificacion_id = randomBytes(32).toString('hex');
   const solicitud = huella(verificacion_id);
+  const responder = () => res.status(202).json(responseFormat(true,
+    'Si el correo está disponible, recibirás un código de verificación.', { verificacion_id }));
   const codigo = String(randomInt(1_000_000)).padStart(6, '0');
   try {
     await RegistroPendiente.updateOne({ _id, reenviarDesde: { $lte: new Date(ahora) } }, { $set: {
@@ -943,14 +882,14 @@ app.post('/api/usuarios/solicitar-registro', async (req, res) => {
     throw new ApiError(429, 'Ya se solicitó un código para ese correo. Espera antes de pedir otro.');
   }
 
-  try {
+  void (async () => {
+    if (await Usuario.exists({ email })) return;
     await enviarCodigoRegistro(configuracion, email, codigo, REGISTRO_MINUTOS);
-  } catch (error) {
-    await RegistroPendiente.deleteOne({ _id, solicitud });
-    if (/^GMAIL_(?:TOKEN|ENVIO)_[1-5][0-9]{2}$/.test(error.code)) registrarErrorApi(randomUUID(), error.code, 503);
-    throw new ApiError(503, 'No pudimos enviar el código. Intenta nuevamente más tarde.');
-  }
-  res.status(202).json(responseFormat(true, 'Enviamos un código de verificación a tu correo.', { verificacion_id }));
+  })().catch(error => {
+    const categoria = /^GMAIL_(?:TOKEN|ENVIO)_[1-5][0-9]{2}$/.test(error.code) ? error.code : 'correo_registro';
+    registrarErrorApi(randomUUID(), categoria, 503);
+  });
+  return responder();
 });
 
 async function comprobarCorreoRegistro(email, verificacion, codigo) {
@@ -1025,7 +964,6 @@ app.post('/api/usuarios/actividad', async (req, res) => {
   }
   const sesion = await extenderActividad(req.sesion, new Date(), transcurridoMs);
   if (!sesion) rechazarSesion(req, res);
-  if (req.sesionWeb && sesion.vence > req.sesion.vence) escribirCookieSesion(req, res, tokenCookie(req), sesion.vence);
   res.status(200).json(responseFormat(true, 'Actividad registrada', { inactividad_restante_ms: tiempoRestanteSesion(sesion) }));
 });
 
@@ -1092,8 +1030,6 @@ app.post('/api/usuarios', async (req, res, next) => {
       return null;
     }
 
-    const conflicto = await conflictoRegistro();
-    if (conflicto) return res.status(200).json(conflicto);
     const verificacion = await comprobarCorreoRegistro(email, verificacion_id, codigo);
     const passwordProtegida = await protegerClave(clave);
     const respuesta = await enTransaccion(async () => {
@@ -1147,7 +1083,7 @@ app.get('/api/usuarios/:id', async (req, res, next) => {
 app.put('/api/usuarios/:id', async (req, res, next) => {
   try {
     const usuarioId = req.params.id;
-    const { nombre, email, password, password_hash, password_actual } = req.body ?? {};
+    const { nombre, email, password, password_hash, password_actual, verificacion_id, codigo } = req.body ?? {};
     const clave = password ?? password_hash;
     exigirPropietario(req.usuarioId, usuarioId);
 
@@ -1169,10 +1105,18 @@ app.put('/api/usuarios/:id', async (req, res, next) => {
     if (email !== undefined && email.trim() !== req.usuario.email) datosActualizados.email = email.trim();
     const cambiaCredenciales = datosActualizados.email !== undefined || clave !== undefined;
     if (cambiaCredenciales) {
+      const llave = huella(`reauth:${req.usuarioId}`);
+      const intento = await reservarIntentoIngreso(llave, res);
       const actualValida = typeof password_actual === 'string' && password_actual.length <= 1024
         && (await verificarClave(password_actual, req.usuario.password_hash)).valida;
+      if (actualValida) await IntentoIngreso.deleteOne({ _id: llave, ventana: intento.ventana });
       if (!actualValida) throw new ApiError(403, 'Confirma tu contraseña actual para guardar este cambio.');
     }
+
+    const cambiaCorreo = datosActualizados.email !== undefined;
+    const verificacion = cambiaCorreo
+      ? await comprobarCorreoRegistro(datosActualizados.email, verificacion_id, codigo)
+      : null;
 
     if (datosActualizados.nombre !== undefined || datosActualizados.email !== undefined) {
       const conflicto = await Usuario.findOne({
@@ -1201,6 +1145,7 @@ app.put('/api/usuarios/:id', async (req, res, next) => {
     if (cambiaCredenciales) cambios.$unset = CAMPOS_RECUPERACION;
     const filtro = { _id: usuarioId };
     if (cambiaCredenciales) filtro.password_hash = req.usuario.password_hash;
+    if (cambiaCorreo) filtro.email = req.usuario.email;
     const actualizar = async () => {
       const ahora = new Date();
       if (cambiaNombre) {
@@ -1219,11 +1164,21 @@ app.put('/api/usuarios/:id', async (req, res, next) => {
       }
       return usuario;
     };
-    const usuarioActualizado = clave === undefined ? await actualizar() : await mongoose.connection.transaction(async () => {
-      const intento = await IntentoIngreso.findOneAndDelete({ _id: llaveIngreso(req.usuario) }).lean();
-      if (intento?.requiere_recuperacion) exigirRecuperacionIngreso();
-      return actualizar();
+    const usuarioActualizado = !cambiaCredenciales ? await actualizar() : await mongoose.connection.transaction(async () => {
+      if (verificacion) {
+        const consumido = await RegistroPendiente.deleteOne({ ...verificacion, vence: { $gt: new Date() } });
+        if (!consumido.deletedCount) throw new ApiError(400, MENSAJE_CODIGO_REGISTRO);
+      }
+      const actualizado = await actualizar();
+      if (clave !== undefined) await IntentoIngreso.deleteOne({ _id: llaveIngreso(req.usuario) });
+      return actualizado;
     });
+    if (cambiaCorreo) {
+      const correo = configurarCorreo();
+      if (correo) void avisarCambioCorreo(correo, req.usuario.email).catch(() => {
+        registrarErrorApi(randomUUID(), 'aviso_cambio_correo', 500);
+      });
+    }
     if (req.sesionWeb && clave !== undefined) res.clearCookie(NOMBRE_COOKIE, opcionesCookieSesion(req));
     if (cambiaCredenciales) registrarEventoSeguridad('credenciales_actualizadas', usuarioId);
     res.status(200).json(responseFormat(true, 'Usuario actualizado exitosamente', perfilEditable(usuarioActualizado)));
@@ -1546,13 +1501,12 @@ function identidadLote(lote) {
 }
 
 function opcionesPaginacion({ pagina, limite }) {
-  if (pagina === undefined && limite === undefined) return null;
   const numero = Number(pagina ?? 1);
   const cantidad = Number(limite ?? 25);
   const salto = (numero - 1) * cantidad;
   if (Array.isArray(pagina) || Array.isArray(limite) ||
       !Number.isSafeInteger(numero) || numero < 1 || !Number.isInteger(cantidad) ||
-      cantidad < 1 || cantidad > 100 || !Number.isSafeInteger(salto)) {
+      cantidad < 1 || cantidad > 100 || !Number.isSafeInteger(salto) || salto > 100_000) {
     throw new ApiError(400, 'La página debe ser positiva y el límite debe estar entre 1 y 100');
   }
   return { pagina: numero, limite: cantidad, salto };
@@ -1583,7 +1537,6 @@ async function consultarLista(Modelo, query, campos, base = {}) {
   }
   const paginacion = opcionesPaginacion(query);
   const consulta = Modelo.find(filtro).lean();
-  if (!paginacion) return { datos: await consulta };
   const { pagina, limite, salto } = paginacion;
   const encontrados = await consulta.sort({ _id: 1 }).skip(salto).limit(limite + 1);
   return {
@@ -1684,7 +1637,6 @@ app.get('/api/inventario', async (req, res, next) => {
       consulta = Inventario.find(filtro).sort({ _id: 1 }).lean();
     }
     const paginacion = opcionesPaginacion(req.query);
-    if (!paginacion) return res.json(responseFormat(true, 'Lista de inventario obtenida', (await consulta).map(presentarLote)));
     const { pagina, limite, salto } = paginacion;
     const inventarios = await consulta.skip(salto).limit(limite + 1);
     res.json({
@@ -1815,7 +1767,7 @@ app.get('/api/historial_inventario', async (req, res, next) => {
     const filtro = await filtroPropietario(HistorialInventario, req.usuarioId);
     const consulta = HistorialInventario.find(filtro).sort({ fecha: -1, _id: -1 }).lean();
     const paginacion = opcionesPaginacion(req.query);
-    if (paginacion) consulta.skip(paginacion.salto).limit(paginacion.limite);
+    consulta.skip(paginacion.salto).limit(paginacion.limite);
     const historial = await consulta;
     res.status(200).json(responseFormat(true, 'Historial de inventario obtenido', historial));
   } catch (error) {
@@ -2129,7 +2081,6 @@ app.get('/api/notificaciones', async (req, res) => {
   if (lectura === 'sin_leer') Object.assign(filtro, AVISOS_SIN_LEER);
   if (lectura === 'leidas') filtro.leida = true;
   const consulta = Notificacion.find(filtro).sort(ORDEN_AVISOS).lean();
-  if (!paginacion) return res.json(responseFormat(true, 'Notificaciones obtenidas', (await consulta).map(presentarAviso)));
   const { pagina, limite, salto } = paginacion;
   const avisos = await consulta.skip(salto).limit(limite + 1);
   res.json({

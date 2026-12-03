@@ -11,6 +11,10 @@ const clavesPredecibles = new Set([
   'password123', 'password1234', 'qwerty123', 'qwerty12345', 'welcome123'
 ]);
 
+function formatoCredencialReconocido(valor) {
+  return typeof valor === 'string' && formatoHash.test(valor);
+}
+
 function esClavePredecible(clave) {
   return clavesPredecibles.has(clave.toLowerCase().replace(/[^a-z0-9]/g, ''));
 }
@@ -28,15 +32,11 @@ async function protegerClave(clave) {
 async function verificarClave(clave, almacenada) {
   const partes = formatoHash.exec(almacenada);
   if (!partes) {
-    // Las cuentas existentes guardaban literalmente el valor que enviaba el cliente.
-    return {
-      valida: timingSafeEqual(Buffer.from(huella(clave)), Buffer.from(huella(almacenada))),
-      anterior: true
-    };
+    return { valida: false, anterior: false };
   }
   const [, version, sal, hash] = partes;
   const calculado = version ? await derivar(clave, sal, 64, costoActual) : await derivar(clave, sal, 64);
   return { valida: timingSafeEqual(calculado, Buffer.from(hash, 'hex')), anterior: !version };
 }
 
-module.exports = { esClavePredecible, huella, protegerClave, verificarClave };
+module.exports = { esClavePredecible, formatoCredencialReconocido, huella, protegerClave, verificarClave };

@@ -213,4 +213,13 @@ function enviarCodigoRegistro(configuracion, email, codigo, minutos) {
   });
 }
 
-module.exports = { configurarCorreo, enviarCorreoRecuperacion, enviarCodigoEliminacion, enviarCodigoRegistro, solicitarTokenGmail };
+function avisarCambioCorreo(configuracion, email) {
+  return enviarMensaje(configuracion, {
+    from: { name: 'Nevera Inteligente', address: configuracion.remitente },
+    to: { address: email, name: '' },
+    subject: 'Aviso de seguridad de Nevera Inteligente',
+    text: 'Se actualizó la dirección de correo de tu cuenta. Si no hiciste este cambio, contacta al administrador de Nevera Inteligente.'
+  });
+}
+
+module.exports = { configurarCorreo, enviarCorreoRecuperacion, enviarCodigoEliminacion, enviarCodigoRegistro, avisarCambioCorreo, solicitarTokenGmail };
