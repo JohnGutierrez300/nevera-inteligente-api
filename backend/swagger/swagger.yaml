@@ -1155,6 +1155,10 @@ paths:
       summary: Obtener patrones predictivos (Filtrable por usuario)
       parameters:
         - $ref: '#/components/parameters/UsuarioIdQuery'
+        - $ref: '#/components/parameters/BusquedaListaQuery'
+        - $ref: '#/components/parameters/PaginaQuery'
+        - $ref: '#/components/parameters/LimiteQuery'
+      description: Devuelve 25 patrones por defecto y admite hasta 100 por página.
       responses:
         "200":
           $ref: '#/components/responses/Ok'
@@ -1313,7 +1317,7 @@ paths:
       tags: [Planes de Comida (Meal Preps)]
       operationId: listMealPrepSuggestions
       summary: Sugerir planes a partir de ingredientes vinculados a lotes disponibles
-      description: Considera lotes propios en nevera, con cantidad positiva y vigentes. Las ideas no crean planes automáticamente.
+      description: Considera hasta 100 ingredientes distintos de lotes propios, con cantidad positiva y vigentes, ordenados por vencimiento. Las ideas no crean planes automáticamente.
       responses:
         "200":
           $ref: '#/components/responses/Ok'

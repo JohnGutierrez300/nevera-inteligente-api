@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const { spawn } = require('node:child_process');
-const { scryptSync } = require('node:crypto');
+const { createHmac, scryptSync } = require('node:crypto');
 const { once } = require('node:events');
 const { readFile } = require('node:fs/promises');
 const path = require('node:path');
@@ -251,6 +251,7 @@ before(async () => {
       ...process.env, PORT: '0', MONGO_URI: mongoUri, CATALOG_ADMIN_IDS: [idAdmin, idAdminLocal, idAdminReservado].join(','),
       GMAIL_USER: 'nevera@example.test', GMAIL_APP_PASSWORD: '', GMAIL_CLIENT_ID: 'cliente-de-prueba',
       GMAIL_CLIENT_SECRET: 'secreto-de-prueba', GMAIL_REFRESH_TOKEN: 'actualizacion-de-prueba',
+      VERIFICATION_CODE_SECRET: 'a1'.repeat(32),
       PASSWORD_RESET_URL: '', RENDER_EXTERNAL_URL: 'https://nevera-prueba.example', DOTENV_CONFIG_QUIET: 'true'
     },
     windowsHide: true,
@@ -756,6 +757,10 @@ test('El borrado de cuenta elimina sus datos privados y respeta el catálogo y l
   });
   const sugerencias = await correcto('/meal_preps/sugerencias', propietario);
   assert.equal(sugerencias[0].plan_id, plan._id);
+  const patrones = await api('/patrones_predictivos?limite=1', propietario);
+  assert.equal(patrones.status, 200);
+  assert.deepEqual(patrones.paginacion, { pagina: 1, limite: 1, hay_siguiente: false });
+  assert.equal(patrones.data[0]._id, plan.patron_predictivo_id);
   const aviso = await correcto('/notificaciones', {
     ...propietario, method: 'POST', body: { mensaje: 'Queda un litro de leche', tipo: 'STOCK_BAJO' }
   });
@@ -882,7 +887,7 @@ test('El login muestra una espera temporal y el código por correo permite resta
   assert.equal(await formulario.locator('input[name=email]').inputValue(), cuenta.email);
   const { token, codigo } = await leerCorreoRecuperacion(cuenta.email);
   const guardado = await cliente.db().collection('usuarios').findOne({ _id: cuenta.id });
-  assert.match(guardado.recuperacion_codigo_hash, /^[a-f0-9]{64}$/);
+  assert.match(guardado.recuperacion_codigo_hash, /^v2:[a-f0-9]{64}$/);
   const casillas = formulario.locator('.recovery-code-digits > span');
   const incorrecto = codigo === '012345' ? '012346' : '012345';
   await codigoWeb.pressSequentially('0x');
@@ -1543,7 +1548,10 @@ test('El enlace y el código vencen juntos y solo uno puede restablecer la contr
     method: 'POST', body: { ...campos, password }
   });
   const porEnlace = { token };
-  const porCodigo = { email: cuenta.email, codigo };
+  const porCodigo = { email: cuenta.email.replace(/@(.+)$/, (_, dominio) => '@' + dominio.toUpperCase()), codigo };
+  const hashAnterior = createHmac('sha256', 'actualizacion-de-prueba')
+    .update(`nevera-codigo-recuperacion:${huella(token)}:${codigo}`).digest('hex');
+  await usuarios.updateOne(filtro, { $set: { recuperacion_codigo_hash: hashAnterior } });
   await usuarios.updateOne(filtro, { $set: { recuperacion_vence: new Date(0) } });
   assert.equal((await restablecer(porEnlace, otraClave)).status, 400);
   assert.equal((await restablecer(porCodigo, otraClave)).status, 400);
@@ -1823,7 +1831,8 @@ test('El registro requiere acceso al correo, limita el reenvío y consume el có
   try {
     const db = cliente.db();
     assert.equal(await db.collection('usuarios').countDocuments({ email: cuenta.email }), 0);
-    assert.equal((await registrar({ ...cuenta, ...solicitud.data, codigo })).success, true);
+    const email = cuenta.email.replace(/@(.+)$/, (_, dominio) => '@' + dominio.toUpperCase());
+    assert.equal((await registrar({ ...cuenta, email, ...solicitud.data, codigo })).success, true);
     assert.equal(await db.collection('usuarios').countDocuments({ email: cuenta.email }), 1);
     assert.equal(await db.collection('registros_pendientes').countDocuments({ _id: huella(cuenta.email) }), 0);
   } finally {

@@ -13,6 +13,11 @@ const { configurarCorreo, enviarCorreoRecuperacion, enviarCodigoEliminacion, env
 const raizProyecto = path.resolve(__dirname, '..');
 require('dotenv').config({ path: path.join(raizProyecto, '.env') });
 
+const claveCodigos = process.env.VERIFICATION_CODE_SECRET;
+if (claveCodigos !== undefined && !/^[a-f0-9]{64}$/i.test(claveCodigos)) {
+  throw new Error('VERIFICATION_CODE_SECRET debe contener 64 caracteres hexadecimales.');
+}
+
 const app = express();
 const enRender = process.env.RENDER === 'true' || Boolean(process.env.RENDER_EXTERNAL_URL);
 if (enRender) app.set('trust proxy', 1);
@@ -363,6 +368,7 @@ const mealPrepSchema = new mongoose.Schema({
   nombre_receta: { type: String, required: true }
 }, { collection: 'meal_preps', versionKey: false });
 
+mealPrepSchema.index({ ingrediente_nombre: 1 });
 const MealPrep = mongoose.models.MealPrep || mongoose.model('MealPrep', mealPrepSchema);
 
 const TIPOS_NOTIFICACION = ['VENCIMIENTO', 'STOCK_BAJO', 'SUGERENCIA'];
@@ -736,18 +742,48 @@ const CAMPOS_RECUPERACION = {
 };
 const correoValido = email => typeof email === 'string' && email.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
 
-function huellaCodigoRecuperacion(configuracion, solicitud, codigo) {
-  const secreto = configuracion.oauth?.refresh_token ?? configuracion.clave;
-  return createHmac('sha256', secreto).update(`nevera-codigo-recuperacion:${solicitud}:${codigo}`).digest();
+function firmarCodigo(configuracion, mensaje, versionada = Boolean(claveCodigos)) {
+  const secreto = versionada ? Buffer.from(claveCodigos, 'hex')
+    : configuracion.oauth?.refresh_token ?? configuracion.clave;
+  const firma = createHmac('sha256', secreto).update(mensaje).digest('hex');
+  return versionada ? 'v2:' + firma : firma;
+}
+
+function codigoCoincide(configuracion, guardado, mensaje) {
+  if (typeof guardado !== 'string' || !/^(?:v2:)?[a-f0-9]{64}$/.test(guardado)) return false;
+  const versionada = guardado.startsWith('v2:');
+  if (versionada && !claveCodigos) return false;
+  return timingSafeEqual(Buffer.from(guardado), Buffer.from(firmarCodigo(configuracion, mensaje, versionada)));
+}
+
+function normalizarCorreo(email) {
+  const arroba = email.lastIndexOf('@');
+  return email.slice(0, arroba + 1) + email.slice(arroba + 1).toLowerCase();
+}
+
+function filtroCorreo(email) {
+  const arroba = email.lastIndexOf('@');
+  const local = escaparExpresionRegular(email.slice(0, arroba + 1));
+  const dominio = escaparExpresionRegular(email.slice(arroba + 1));
+  return { $regex: `^${local}(?i:${dominio})$` };
+}
+
+async function resolverCuentaCorreo(email) {
+  const exacta = await Usuario.findOne({ email }).select('_id email').lean();
+  if (exacta) return exacta;
+  const candidatas = await Usuario.find({ email: filtroCorreo(email) }).select('_id email').limit(2).lean();
+  return candidatas.length === 1 ? candidatas[0] : null;
 }
 
 async function enviarRecuperacion(email, configuracion) {
+  const cuenta = await resolverCuentaCorreo(email);
+  if (!cuenta) return;
   const token = randomBytes(32).toString('hex');
   const hash = huella(token);
   const codigo = String(randomInt(1_000_000)).padStart(6, '0');
   const ahora = Date.now();
   const usuario = await Usuario.findOneAndUpdate({
-    email,
+    _id: cuenta._id, email: cuenta.email,
     $or: [
       { recuperacion_solicitada: { $exists: false } },
       { recuperacion_solicitada: { $lte: new Date(ahora - RECUPERACION_ESPERA_MS) } }
@@ -772,7 +808,7 @@ async function enviarRecuperacion(email, configuracion) {
   await Usuario.updateOne(reserva, {
     $set: {
       recuperacion_hash: hash,
-      recuperacion_codigo_hash: huellaCodigoRecuperacion(configuracion, hash, codigo).toString('hex'),
+      recuperacion_codigo_hash: firmarCodigo(configuracion, `nevera-codigo-recuperacion:${hash}:${codigo}`),
       recuperacion_codigo_intentos: 0,
       recuperacion_vence: new Date(Date.now() + RECUPERACION_DURACION_MS)
     },
@@ -816,17 +852,18 @@ app.post('/api/usuarios/restablecer-contrasena', async (req, res) => {
   const seleccion = '+password_hash +recuperacion_hash +recuperacion_codigo_hash';
   const configuracion = porEnlace ? null : configurarCorreo();
   if (!porEnlace && !configuracion) throw new ApiError(503, 'La recuperación por código no está disponible. Usa el enlace del correo.');
+  const cuenta = porEnlace ? null : await resolverCuentaCorreo(email);
+  if (!porEnlace && !cuenta) throw new ApiError(400, mensaje);
   const usuario = porEnlace
     ? await Usuario.findOne({ ...vigente, recuperacion_hash: huella(token) }).select(seleccion).lean()
     : await Usuario.findOneAndUpdate({
-      ...vigente, email, recuperacion_codigo_hash: { $type: 'string' },
+      ...vigente, _id: cuenta._id, email: cuenta.email, recuperacion_codigo_hash: { $type: 'string' },
       recuperacion_codigo_intentos: { $lt: LIMITE_INTENTOS_CODIGO }
     }, { $inc: { recuperacion_codigo_intentos: 1 } }).select(seleccion).lean();
   if (!usuario) throw new ApiError(400, mensaje);
   if (!porEnlace) {
-    const guardada = Buffer.from(usuario.recuperacion_codigo_hash, 'hex');
-    const ingresada = huellaCodigoRecuperacion(configuracion, usuario.recuperacion_hash, codigo);
-    if (guardada.length !== ingresada.length || !timingSafeEqual(guardada, ingresada)) throw new ApiError(400, mensaje);
+    const reto = `nevera-codigo-recuperacion:${usuario.recuperacion_hash}:${codigo}`;
+    if (!codigoCoincide(configuracion, usuario.recuperacion_codigo_hash, reto)) throw new ApiError(400, mensaje);
   }
 
   const passwordHash = await protegerClave(password);
@@ -849,11 +886,6 @@ const REGISTRO_MINUTOS = 15;
 const REGISTRO_REENVIO_MS = 2 * 60_000;
 const MENSAJE_CODIGO_REGISTRO = 'El código es incorrecto, venció o agotó sus intentos. Solicita otro código si es necesario.';
 
-function huellaCodigoRegistro(configuracion, solicitud, codigo) {
-  return createHmac('sha256', configuracion.oauth?.refresh_token ?? configuracion.clave)
-    .update(`nevera-registro:${solicitud}:${codigo}`).digest('hex');
-}
-
 app.post('/api/usuarios/solicitar-registro', async (req, res) => {
   res.set('Cache-Control', 'no-store');
   const email = typeof req.body?.email === 'string' ? req.body.email.trim() : '';
@@ -870,7 +902,7 @@ app.post('/api/usuarios/solicitar-registro', async (req, res) => {
   const codigo = String(randomInt(1_000_000)).padStart(6, '0');
   try {
     await RegistroPendiente.updateOne({ _id, reenviarDesde: { $lte: new Date(ahora) } }, { $set: {
-      destino: huella(email), solicitud, codigoHash: huellaCodigoRegistro(configuracion, solicitud, codigo), intentos: 0,
+      destino: huella(normalizarCorreo(email)), solicitud, codigoHash: firmarCodigo(configuracion, `nevera-registro:${solicitud}:${codigo}`), intentos: 0,
       reenviarDesde: new Date(ahora + REGISTRO_REENVIO_MS),
       vence: new Date(ahora + REGISTRO_MINUTOS * 60_000)
     } }, { upsert: true });
@@ -883,7 +915,7 @@ app.post('/api/usuarios/solicitar-registro', async (req, res) => {
   }
 
   void (async () => {
-    if (await Usuario.exists({ email })) return;
+    if (await Usuario.exists({ email: filtroCorreo(email) })) return;
     await enviarCodigoRegistro(configuracion, email, codigo, REGISTRO_MINUTOS);
   })().catch(error => {
     const categoria = /^GMAIL_(?:TOKEN|ENVIO)_[1-5][0-9]{2}$/.test(error.code) ? error.code : 'correo_registro';
@@ -899,17 +931,17 @@ async function comprobarCorreoRegistro(email, verificacion, codigo) {
   }
   const configuracion = configurarCorreo();
   if (!configuracion) throw new ApiError(503, 'La verificación de correo no está disponible en este momento.');
-  const filtro = { _id: huella(email.toLowerCase()), destino: huella(email), solicitud: huella(verificacion) };
+  const solicitud = huella(verificacion);
+  const destinos = [...new Set([huella(normalizarCorreo(email)), huella(email)])];
+  const filtro = { _id: huella(email.toLowerCase()), destino: { $in: destinos }, solicitud };
   const pendiente = await RegistroPendiente.findOneAndUpdate(
     { ...filtro, vence: { $gt: new Date() }, intentos: { $lt: LIMITE_INTENTOS_CODIGO } },
     { $inc: { intentos: 1 } }
   ).lean();
-  const esperado = huellaCodigoRegistro(configuracion, filtro.solicitud, codigo);
-  if (!pendiente || !/^[a-f0-9]{64}$/.test(pendiente.codigoHash) ||
-      !timingSafeEqual(Buffer.from(pendiente.codigoHash, 'hex'), Buffer.from(esperado, 'hex'))) {
+  if (!pendiente || !codigoCoincide(configuracion, pendiente.codigoHash, `nevera-registro:${solicitud}:${codigo}`)) {
     throw new ApiError(400, MENSAJE_CODIGO_REGISTRO);
   }
-  return filtro;
+  return { _id: pendiente._id, destino: pendiente.destino, solicitud };
 }
 
 app.use('/api', (req, res, next) => {
@@ -1015,7 +1047,7 @@ app.post('/api/usuarios', async (req, res, next) => {
     const errorClave = errorClaveNueva(clave);
     if (errorClave) return res.status(200).json(responseFormat(false, errorClave, null));
 
-    const coincidencias = [{ nombre }, { email }];
+    const coincidencias = [{ nombre }, { email: filtroCorreo(email) }];
     if (idManual !== null) coincidencias.push({ _id: idManual });
     async function conflictoRegistro() {
       const usuarioExistente = await Usuario.exists({ $or: coincidencias });
@@ -1039,7 +1071,7 @@ app.post('/api/usuarios', async (req, res, next) => {
       if (!consumir.deletedCount) throw new ApiError(400, MENSAJE_CODIGO_REGISTRO);
 
       const idUsuario = idManual ?? await generarIdUsuario();
-      const nuevoUsuario = await Usuario.create({ _id: idUsuario, nombre, email, password_hash: passwordProtegida });
+      const nuevoUsuario = await Usuario.create({ _id: idUsuario, nombre, email: normalizarCorreo(email), password_hash: passwordProtegida });
       return responseFormat(true, 'Usuario creado exitosamente', usuarioPublico(nuevoUsuario));
     });
     res.status(200).json(respuesta);
@@ -1102,7 +1134,9 @@ app.put('/api/usuarios/:id', async (req, res, next) => {
       exigirNombreEditable(req.usuario, new Date());
       datosActualizados.nombre = nombre.trim();
     }
-    if (email !== undefined && email.trim() !== req.usuario.email) datosActualizados.email = email.trim();
+    if (email !== undefined && normalizarCorreo(email.trim()) !== normalizarCorreo(req.usuario.email)) {
+      datosActualizados.email = normalizarCorreo(email.trim());
+    }
     const cambiaCredenciales = datosActualizados.email !== undefined || clave !== undefined;
     if (cambiaCredenciales) {
       const llave = huella(`reauth:${req.usuarioId}`);
@@ -1115,7 +1149,7 @@ app.put('/api/usuarios/:id', async (req, res, next) => {
 
     const cambiaCorreo = datosActualizados.email !== undefined;
     const verificacion = cambiaCorreo
-      ? await comprobarCorreoRegistro(datosActualizados.email, verificacion_id, codigo)
+      ? await comprobarCorreoRegistro(email.trim(), verificacion_id, codigo)
       : null;
 
     if (datosActualizados.nombre !== undefined || datosActualizados.email !== undefined) {
@@ -1164,8 +1198,12 @@ app.put('/api/usuarios/:id', async (req, res, next) => {
       }
       return usuario;
     };
-    const usuarioActualizado = !cambiaCredenciales ? await actualizar() : await mongoose.connection.transaction(async () => {
+    const transaccion = cambiaCorreo ? enTransaccion : operacion => mongoose.connection.transaction(operacion);
+    const usuarioActualizado = !cambiaCredenciales ? await actualizar() : await transaccion(async () => {
       if (verificacion) {
+        if (await Usuario.exists({ _id: { $ne: usuarioId }, email: filtroCorreo(datosActualizados.email) })) {
+          throw new ApiError(409, 'El correo ya está en uso.');
+        }
         const consumido = await RegistroPendiente.deleteOne({ ...verificacion, vence: { $gt: new Date() } });
         if (!consumido.deletedCount) throw new ApiError(400, MENSAJE_CODIGO_REGISTRO);
       }
@@ -1190,11 +1228,6 @@ app.put('/api/usuarios/:id', async (req, res, next) => {
 function filtroCuentaParaEliminar(req) {
   const { _id, email, password_hash, nombre } = req.usuario;
   return { _id, email, password_hash, nombre };
-}
-
-function hashCodigoEliminacion(configuracion, sesion, nonce, codigo) {
-  return createHmac('sha256', configuracion.oauth?.refresh_token ?? configuracion.clave)
-    .update(`nevera-eliminacion:${sesion}:${nonce}:${codigo}`).digest('hex');
 }
 
 app.post('/api/usuarios/:id/codigo-eliminacion', async (req, res) => {
@@ -1222,7 +1255,7 @@ app.post('/api/usuarios/:id/codigo-eliminacion', async (req, res) => {
   const enviado = Date.now();
   const activado = await Usuario.updateOne(reserva, {
     $set: { eliminacion_codigo: {
-      nonce, sesion, hash: hashCodigoEliminacion(configuracion, sesion, nonce, codigo),
+      nonce, sesion, hash: firmarCodigo(configuracion, `nevera-eliminacion:${sesion}:${nonce}:${codigo}`),
       vence: new Date(enviado + 300_000), enviar_despues: new Date(enviado + 60_000),
       intentos: 0, enviado: true
     } },
@@ -1251,8 +1284,8 @@ app.delete('/api/usuarios/:id', async (req, res) => {
       'eliminacion_codigo.vence': { $gt: new Date() }, 'eliminacion_codigo.intentos': { $lt: 5 }
     }, { $inc: { 'eliminacion_codigo.intentos': 1 } }).select('+eliminacion_codigo').lean();
     const reto = intento?.eliminacion_codigo;
-    if (!reto || !timingSafeEqual(Buffer.from(reto.hash, 'hex'),
-      Buffer.from(hashCodigoEliminacion(configuracion, req.sesion._id, reto.nonce, codigo), 'hex'))) {
+    if (!reto || !codigoCoincide(configuracion, reto.hash,
+      `nevera-eliminacion:${req.sesion._id}:${reto.nonce}:${codigo}`)) {
       throw new ApiError(403, 'El código es incorrecto, venció o agotó sus intentos.');
     }
     filtro['eliminacion_codigo.nonce'] = reto.nonce;
@@ -1799,8 +1832,8 @@ app.get('/api/patrones_predictivos', async (req, res, next) => {
   try {
     exigirPropietario(req.usuarioId, req.query.user_nombre);
     const filtro = { user_nombre: req.usuarioId };
-    const patrones = await PatronPredictivo.find(filtro).lean();
-    res.status(200).json(responseFormat(true, 'Patrones predictivos obtenidos', patrones));
+    const { datos, extras } = await consultarLista(PatronPredictivo, req.query, ['_id'], filtro);
+    res.status(200).json({ ...responseFormat(true, 'Patrones predictivos obtenidos', datos), ...extras });
   } catch (error) {
     next(error);
   }
@@ -1918,26 +1951,43 @@ const IDEAS_POR_INGREDIENTE = new Map([
   ['pulpa de mora', 'Jugo de mora']
 ]);
 
+const LIMITE_INGREDIENTES_SUGERIDOS = 100;
 app.get('/api/meal_preps/sugerencias', async (req, res) => {
-  const [lotes, planes] = await Promise.all([
-    Inventario.find({
-      user_nombre: req.usuarioId,
-      estado: 'EN_NEVERA',
-      cantidad: { $gt: 0 },
+  const lotes = await Inventario.aggregate([
+    { $match: {
+      user_nombre: req.usuarioId, estado: 'EN_NEVERA', cantidad: { $gt: 0 },
       ingrediente_nombre: { $type: 'string' },
       $or: [{ fecha_vencimiento: null }, { fecha_vencimiento: { $gte: new Date() } }]
-    }).select('ingrediente_nombre fecha_vencimiento').lean(),
-    filtroPropietario(MealPrep, req.usuarioId).then(filtro => MealPrep.find(filtro).lean())
-  ]);
-  lotes.sort((a, b) => (a.fecha_vencimiento?.getTime() ?? Number.MAX_SAFE_INTEGER)
-    - (b.fecha_vencimiento?.getTime() ?? Number.MAX_SAFE_INTEGER));
+    } },
+    { $set: { ordenVencimiento: { $ifNull: ['$fecha_vencimiento', new Date(8.64e15)] } } },
+    { $sort: { ordenVencimiento: 1, _id: 1 } },
+    { $group: { _id: '$ingrediente_nombre', lote: { $first: {
+      _id: '$_id', ingrediente_nombre: '$ingrediente_nombre', fecha_vencimiento: '$fecha_vencimiento',
+      ordenVencimiento: '$ordenVencimiento'
+    } } } },
+    { $replaceWith: '$lote' },
+    { $sort: { ordenVencimiento: 1, _id: 1 } },
+    { $limit: LIMITE_INGREDIENTES_SUGERIDOS }
+  ]).option({ maxTimeMS: 5000 });
+  const ingredientes = lotes.map(lote => lote.ingrediente_nombre);
+  const planes = ingredientes.length ? await MealPrep.aggregate([
+    { $match: { ingrediente_nombre: { $in: ingredientes } } },
+    { $lookup: {
+      from: PatronPredictivo.collection.collectionName, localField: 'patron_predictivo_id',
+      foreignField: '_id', pipeline: [{ $match: { user_nombre: req.usuarioId } }],
+      as: 'patron'
+    } },
+    { $match: { 'patron.0': { $exists: true } } },
+    { $sort: { _id: 1 } },
+    { $group: { _id: '$ingrediente_nombre', plan: { $first: {
+      _id: '$_id', nombre_receta: '$nombre_receta'
+    } } } }
+  ]).option({ maxTimeMS: 5000 }) : [];
+  const planesPorIngrediente = new Map(planes.map(({ _id, plan }) => [_id, plan]));
   const sugerencias = [];
-  const ingredientesVistos = new Set();
   for (const lote of lotes) {
     const ingrediente = lote.ingrediente_nombre;
-    if (ingredientesVistos.has(ingrediente)) continue;
-    ingredientesVistos.add(ingrediente);
-    const plan = planes.find(item => item.ingrediente_nombre === ingrediente);
+    const plan = planesPorIngrediente.get(ingrediente);
     const clave = ingrediente.normalize('NFD').replace(/\p{Diacritic}/gu, '').toLowerCase().trim();
     const nombre = plan?.nombre_receta ?? IDEAS_POR_INGREDIENTE.get(clave);
     if (nombre) {
@@ -2230,7 +2280,7 @@ conexion.then(prepararAvisos).catch(error => console.error('No se pudieron revis
 
 // Inicialización del Servidor
 const PORT = process.env.PORT || 3000;
-const servidor = app.listen(PORT, () => {
+const servidor = app.listen(PORT, enRender ? '0.0.0.0' : '127.0.0.1', () => {
   const { port } = servidor.address();
   console.log(`Servidor corriendo en http://localhost:${port}`);
   console.log(`Documentación interactiva disponible en http://localhost:${port}/api-docs`);

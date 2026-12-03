@@ -133,7 +133,7 @@ export function createModel(request) {
       page: filters => request('/meal_preps?' + new URLSearchParams(filters)),
       get: id => read(byId('/meal_preps', id)),
       suggestions: () => read('/meal_preps/sugerencias'),
-      patterns: () => read('/patrones_predictivos'),
+      patterns: () => readPages('/patrones_predictivos'),
       save: (id, fields, createPattern) => save('/meal_preps', id, planPayload(fields, createPattern)),
       remove: id => remove('/meal_preps', id),
       removePattern: id => remove('/patrones_predictivos', id)
