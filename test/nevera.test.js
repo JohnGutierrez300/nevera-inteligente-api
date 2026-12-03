@@ -134,6 +134,20 @@ async function contadorIngreso(db, id) {
   return { intentos: db.collection('intentos_ingreso'), filtro: { _id: huella(`${id}:${password_hash}`) } };
 }
 
+function habilitarReenvio(db, flujo, destino) {
+  return db.collection('reenvios_codigos').updateOne({ _id: huella(`${flujo}:${destino}`) }, {
+    $set: { reenviarDesde: new Date(0) }
+  });
+}
+
+async function habilitarReenvioVerificacion(db, email) {
+  const destino = email.toLowerCase();
+  await habilitarReenvio(db, 'verificacion-correo', destino);
+  await db.collection('registros_pendientes').updateOne({ _id: huella(destino) }, {
+    $set: { reenviarDesde: new Date(0) }
+  });
+}
+
 async function detenerProceso(proceso) {
   if (!proceso || proceso.exitCode !== null || proceso.signalCode !== null) return;
   const cierre = once(proceso, 'exit');
@@ -679,7 +693,7 @@ test('La inactividad vence en siete minutos, ignora consultas web automáticas y
   assert.ok((await sesion(id, true)).cookie);
 });
 
-test('Cambiar correo o contraseña requiere la contraseña actual con Bearer y con cookie', async () => {
+test('Cambiar correo o contraseña requiere la contraseña actual con Bearer y con cookie', async t => {
   const bearer = await sesion(idCuenta);
   const ruta = '/usuarios/' + idCuenta;
   const email = 'actualizado@nevera.test';
@@ -707,21 +721,24 @@ test('Cambiar correo o contraseña requiere la contraseña actual con Bearer y c
   const solicitud = await api('/usuarios/solicitar-registro', { method: 'POST', body: { email } });
   assert.equal(solicitud.status, 202);
   const codigo = await leerCodigoRegistro(email);
-  const cambio = await cambiarCorreo({ ...solicitud.data, codigo });
+  const cliente = await new MongoClient(mongoUri).connect();
+  t.after(() => cliente.close());
+  await habilitarReenvioVerificacion(cliente.db(), email);
+  const reenvio = await api('/usuarios/solicitar-registro', { method: 'POST', body: { email } });
+  assert.equal(reenvio.status, 202);
+  const codigoNuevo = await leerCodigoRegistro(email);
+  assert.notEqual(codigoNuevo, codigo);
+  assert.equal((await cambiarCorreo({ ...reenvio.data, codigo })).status, 400);
+  const cambio = await cambiarCorreo({ ...reenvio.data, codigo: codigoNuevo });
   assert.equal(cambio.status, 200, cambio.message);
   const actualizado = cambio.data;
   assert.equal(actualizado.email, email);
   await esperar(() => avisosCambioCorreo.find(aviso => aviso.includes(datosCuenta(idCuenta).email)),
     'No se notificó el cambio a la dirección anterior.');
   assert.equal(actualizado.nombre_editable_desde, perfil.nombre_editable_desde);
-  const cliente = await new MongoClient(mongoUri).connect();
-  try {
-    await cliente.db().collection('usuarios').updateOne({ _id: idCuenta }, {
-      $set: { nombre_editable_desde: new Date(0) }
-    });
-  } finally {
-    await cliente.close();
-  }
+  await cliente.db().collection('usuarios').updateOne({ _id: idCuenta }, {
+    $set: { nombre_editable_desde: new Date(0) }
+  });
   assert.equal((await cambiarUsuario('Perfil tras la espera')).status, 200);
   await cerrarSesion(bearer);
   const web = await sesion(idCuenta, true);
@@ -774,6 +791,12 @@ test('El borrado de cuenta elimina sus datos privados y respeta el catálogo y l
   await correcto(ruta, eliminarCuenta);
   assert.equal((await api('/usuarios/me', propietario)).status, 401);
   const cuentaRetirada = datosCuenta(idBorrado);
+  const clienteReenvio = await new MongoClient(mongoUri).connect();
+  try {
+    await habilitarReenvio(clienteReenvio.db(), 'verificacion-correo', cuentaRetirada.email.toLowerCase());
+  } finally {
+    await clienteReenvio.close();
+  }
   const solicitudRetirada = await api('/usuarios/solicitar-registro', { method: 'POST', body: { email: cuentaRetirada.email } });
   assert.equal(solicitudRetirada.status, 202);
   const codigoRetirado = await leerCodigoRegistro(cuentaRetirada.email);
@@ -1337,6 +1360,7 @@ test('Mi cuenta elimina sus lotes y conserva la confirmación con nombre exacto,
     await cliente.db().collection('usuarios').updateOne({ _id: idLibre }, {
       $set: { 'eliminacion_codigo.enviar_despues': new Date(0) }
     });
+    await habilitarReenvio(cliente.db(), 'eliminacion', idLibre);
   } finally {
     await cliente.close();
   }
@@ -1350,6 +1374,21 @@ test('Mi cuenta elimina sus lotes y conserva la confirmación con nombre exacto,
   }, codigo[1]);
   assert.deepEqual(await dialogo.locator('.recovery-code-digits > span').allTextContents(), [...codigo[1]]);
   await dialogo.getByRole('checkbox').check();
+  const conexionReenvio = await new MongoClient(mongoUri).connect();
+  try {
+    await habilitarReenvio(conexionReenvio.db(), 'eliminacion', idLibre);
+  } finally {
+    await conexionReenvio.close();
+  }
+  await dialogo.getByRole('button', { name: 'Enviar código al correo' }).click();
+  await dialogo.getByText('Enviamos el código al correo registrado.').waitFor();
+  const ultimoCorreo = await esperar(() => correosEnviados.shift(), 'Falta el código nuevo de eliminación.');
+  const ultimoCodigo = /^([0-9]{6})\r?$/m.exec(Buffer.from(ultimoCorreo, 'base64url').toString('utf8'))?.[1];
+  assert.ok(ultimoCodigo);
+  assert.notEqual(ultimoCodigo, codigo[1]);
+  await eliminar.click();
+  await dialogo.getByText(/El código es incorrecto/).waitFor();
+  await dialogo.locator('#delete-code').fill(ultimoCodigo);
   await eliminar.click();
   await pagina.locator('#login').waitFor();
   await pagina.getByText('Usuario eliminado exitosamente', { exact: true }).waitFor();
@@ -1467,7 +1506,7 @@ test('El enlace de recuperación enviado por Gmail permite cambiar la contraseñ
   await pagina.locator('#forgot-form input[name=email]').fill(cuenta.email);
   await pagina.getByRole('button', { name: 'Enviar correo de recuperación', exact: true }).click();
   const aviso = 'Si el correo está registrado, recibirás un enlace y un código de recuperación.';
-  await pagina.getByText(aviso, { exact: true }).waitFor();
+  await pagina.getByText(aviso + ' Podrás solicitar otro en 2 min.', { exact: true }).waitFor();
   const desconocido = await api('/usuarios/recuperar-contrasena', {
     method: 'POST', body: { email: 'no-registrado@example.test' }
   });
@@ -1575,15 +1614,24 @@ test('El reenvío fallido conserva la recuperación anterior y un fallo temporal
   t.after(() => cliente.close());
   const usuarios = cliente.db().collection('usuarios');
   const filtro = { _id: cuenta.id };
-  const permitirReenvio = () => usuarios.updateOne(filtro, { $set: { recuperacion_solicitada: new Date(0) } });
+  const permitirReenvio = async () => {
+    await usuarios.updateOne(filtro, { $set: { recuperacion_solicitada: new Date(0) } });
+    await habilitarReenvio(cliente.db(), 'recuperacion', cuenta.email);
+  };
 
-  assert.equal((await solicitar()).status, 202);
+  const primera = await solicitar();
+  assert.equal(primera.status, 202);
+  assert.ok(Number(primera.retryAfter) >= 118 && Number(primera.retryAfter) <= 120);
+  const anticipada = await solicitar();
+  assert.equal(anticipada.status, 429);
+  assert.ok(Number(anticipada.retryAfter) <= 120);
   const anterior = await leerCorreoRecuperacion(cuenta.email);
   const estadoAnterior = await usuarios.findOne(filtro);
   await permitirReenvio();
   await prepararGmail({ estado: 400 }, { estado: 200 });
   const fallo = await solicitar();
   assert.equal(fallo.status, 202);
+  assert.ok(Number(fallo.retryAfter) >= 298 && Number(fallo.retryAfter) <= 300);
   await esperar(() => salida.includes(JSON.stringify({
     evento: 'error_api', solicitud: fallo.solicitud, categoria: 'GMAIL_ENVIO_400', estado: 500
   })), 'El fallo permanente de Gmail debe registrarse una vez sin reintento.');
@@ -1595,15 +1643,47 @@ test('El reenvío fallido conserva la recuperación anterior y un fallo temporal
 
   await permitirReenvio();
   await prepararGmail({ estado: 503 }, { estado: 200, esperar: true });
-  assert.equal((await solicitar()).status, 202);
+  const tercera = await solicitar();
+  assert.equal(tercera.status, 202);
+  assert.ok(Number(tercera.retryAfter) >= 898 && Number(tercera.retryAfter) <= 900);
   await esperarEventoGmail('en_espera');
   const pendiente = await usuarios.findOne(filtro);
   assert.equal(pendiente.recuperacion_hash, huella(anterior.token));
   assert.ok(pendiente.recuperacion_pendiente);
   servidor.send({ continuarEnvio: true });
   const actual = await leerCorreoRecuperacion(cuenta.email);
+  assert.notEqual(actual.codigo, anterior.codigo);
+  assert.equal((await api('/usuarios/restablecer-contrasena', {
+    method: 'POST', body: { email: cuenta.email, codigo: anterior.codigo, password: otraClave }
+  })).status, 400);
   assert.equal((await restablecer(anterior.token)).status, 400);
   assert.equal((await restablecer(actual.token)).status, 200);
+});
+
+test('Las solicitudes simultáneas comparten la espera y el nivel se reinicia tras expirar', async t => {
+  const email = 'sin-cuenta-reenvio@nevera.test';
+  const solicitar = direccion => api('/usuarios/recuperar-contrasena', {
+    method: 'POST', body: { email: direccion }
+  });
+  const simultaneas = await Promise.all([solicitar(email), solicitar('sin-cuenta-reenvio@NEVERA.TEST')]);
+  assert.deepEqual(simultaneas.map(({ status }) => status).sort(), [202, 429]);
+
+  const cliente = await new MongoClient(mongoUri).connect();
+  t.after(() => cliente.close());
+  const contadores = cliente.db().collection('reenvios_codigos');
+  const filtro = { _id: huella('recuperacion:' + email) };
+  assert.equal((await contadores.findOne(filtro)).nivel, 0);
+  await contadores.updateOne(filtro, { $set: { nivel: 2, reenviarDesde: new Date(0) } });
+  for (let intento = 0; intento < 2; intento++) {
+    const respuesta = await solicitar(email);
+    assert.equal(respuesta.status, 202);
+    assert.ok(Number(respuesta.retryAfter) >= 3598 && Number(respuesta.retryAfter) <= 3600);
+    await habilitarReenvio(cliente.db(), 'recuperacion', email);
+  }
+  await contadores.updateOne(filtro, { $set: { vence: new Date(0) } });
+  const reinicio = await solicitar(email);
+  assert.equal(reinicio.status, 202);
+  assert.ok(Number(reinicio.retryAfter) >= 118 && Number(reinicio.retryAfter) <= 120);
 });
 
 test('Restablecer con el enlace activo cancela un reenvío aún pendiente', async t => {
@@ -1621,6 +1701,7 @@ test('Restablecer con el enlace activo cancela un reenvío aún pendiente', asyn
   const usuarios = cliente.db().collection('usuarios');
   const filtro = { _id: cuenta.id };
   await usuarios.updateOne(filtro, { $set: { recuperacion_solicitada: new Date(0) } });
+  await habilitarReenvio(cliente.db(), 'recuperacion', cuenta.email);
   await prepararGmail({ estado: 200, esperar: true });
   assert.equal((await solicitar()).status, 202);
   await esperarEventoGmail('en_espera');
@@ -1831,8 +1912,15 @@ test('El registro requiere acceso al correo, limita el reenvío y consume el có
   try {
     const db = cliente.db();
     assert.equal(await db.collection('usuarios').countDocuments({ email: cuenta.email }), 0);
+    await habilitarReenvioVerificacion(db, cuenta.email);
+    const reenvio = await solicitar();
+    assert.equal(reenvio.status, 202);
+    const codigoNuevo = await leerCodigoRegistro(cuenta.email);
+    assert.notEqual(codigoNuevo, codigo);
+    assert.equal((await registrar({ ...cuenta, ...solicitud.data, codigo })).status, 400);
+    assert.equal((await registrar({ ...cuenta, ...reenvio.data, codigo })).status, 400);
     const email = cuenta.email.replace(/@(.+)$/, (_, dominio) => '@' + dominio.toUpperCase());
-    assert.equal((await registrar({ ...cuenta, email, ...solicitud.data, codigo })).success, true);
+    assert.equal((await registrar({ ...cuenta, email, ...reenvio.data, codigo: codigoNuevo })).success, true);
     assert.equal(await db.collection('usuarios').countDocuments({ email: cuenta.email }), 1);
     assert.equal(await db.collection('registros_pendientes').countDocuments({ _id: huella(cuenta.email) }), 0);
   } finally {

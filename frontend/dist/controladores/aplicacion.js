@@ -1,6 +1,6 @@
 import { createModel, requestApi } from '../modelos/nevera.js';
 import { createAppView, viewTitles } from '../vistas/aplicacion.js';
-import { notice } from '../vistas/componentes.js';
+import { mensajeConEspera, notice } from '../vistas/componentes.js';
 import { createDialogs } from '../vistas/dialogos.js';
 import { createInventoryView, lotDeletionMessage, lotDetails } from '../vistas/inventario.js';
 import { createSessionView } from '../vistas/sesion.js';
@@ -162,7 +162,7 @@ export function startApp() {
     if (generation !== viewRequest) return;
     pendingRegistration = { ...credentials, verificacion_id: response.data.verificacion_id };
     session.showRegistrationVerification(credentials.email);
-    notice(response.message);
+    notice(mensajeConEspera(response));
   }
 
   async function resendRegistration() {
@@ -209,7 +209,7 @@ export function startApp() {
       if (generation !== viewRequest) return;
       recoveryToken = '';
       session.showPasswordReset(email.trim());
-      notice(response.message);
+      notice(mensajeConEspera(response));
     } catch (error) {
       if (generation === viewRequest) notice(error);
     }

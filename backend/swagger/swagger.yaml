@@ -128,7 +128,7 @@ paths:
       tags: [Usuarios]
       operationId: requestPasswordReset
       summary: Solicitar un enlace y un código de recuperación por correo
-      description: Si el correo está registrado, se envían un enlace y un código de seis dígitos que vencen en 30 minutos. Completar el cambio por cualquiera de los dos invalida ambos y desbloquea la cuenta. Se puede solicitar un nuevo correo cada dos minutos.
+      description: Si el correo está registrado, se envían un enlace y un código de seis dígitos que vencen en 30 minutos. Completar el cambio por cualquiera de los dos invalida ambos y desbloquea la cuenta. Los reenvíos tienen esperas progresivas de 2, 5, 15 y hasta 60 minutos.
       requestBody:
         required: true
         content:
@@ -144,6 +144,10 @@ paths:
       responses:
         "202":
           description: Solicitud recibida
+          headers:
+            Retry-After:
+              schema: { type: integer, minimum: 1 }
+              description: Segundos hasta que se pueda solicitar otro envío.
           content:
             application/json:
               schema:
@@ -211,7 +215,7 @@ paths:
       tags: [Usuarios]
       operationId: requestRegistrationCode
       summary: Solicitar un código de verificación para un correo nuevo
-      description: El código dura 15 minutos. Envía el código y el identificador recibido al crear una cuenta o confirmar un cambio de correo.
+      description: El código dura 15 minutos. Envía el código y el identificador recibido al crear una cuenta o confirmar un cambio de correo. Ambos flujos comparten la espera progresiva de reenvío por destino.
       requestBody:
         required: true
         content:
@@ -224,6 +228,10 @@ paths:
       responses:
         "202":
           description: Solicitud aceptada. Si el correo está disponible, recibe un código. Usa data.verificacion_id junto con ese código.
+          headers:
+            Retry-After:
+              schema: { type: integer, minimum: 1 }
+              description: Segundos hasta que se pueda solicitar otro envío.
         "400":
           $ref: '#/components/responses/BadRequest'
         "429":
@@ -459,7 +467,7 @@ paths:
       tags: [Usuarios]
       operationId: requestAccountDeletionCode
       summary: Enviar el código para eliminar la cuenta del usuario autenticado
-      description: El código se envía al correo registrado y vence en cinco minutos. Está vinculado a la sesión vigente.
+      description: El código se envía al correo registrado y vence en cinco minutos. Está vinculado a la sesión vigente. Los reenvíos aplican una espera progresiva por cuenta.
       parameters:
         - name: id
           in: path
@@ -468,6 +476,10 @@ paths:
       responses:
         "202":
           description: Código enviado.
+          headers:
+            Retry-After:
+              schema: { type: integer, minimum: 1 }
+              description: Segundos hasta que se pueda solicitar otro envío.
         "401":
           $ref: '#/components/responses/Unauthorized'
         "403":
@@ -475,7 +487,7 @@ paths:
         "409":
           description: La cuenta cambió durante el envío.
         "429":
-          description: Espera un minuto antes de solicitar otro código.
+          $ref: '#/components/responses/LimiteSolicitudes'
         "503":
           description: Correo no disponible.
 

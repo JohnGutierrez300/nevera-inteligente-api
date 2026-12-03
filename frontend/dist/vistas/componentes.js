@@ -37,6 +37,14 @@ export function detailList(entries) {
   return list;
 }
 
+export function mensajeConEspera({ message, retryAfter }) {
+  if (!Number.isSafeInteger(retryAfter) || retryAfter < 1) return message;
+  const unidad = retryAfter < 60
+    ? `${retryAfter} s`
+    : `${Math.ceil(retryAfter / 60)} min`;
+  return `${message} Podrás solicitar otro en ${unidad}.`;
+}
+
 export function errorMessage(error) {
   const dependencies = error.data?.dependencias;
   if (error.status !== 409 || !Array.isArray(dependencies) || !dependencies.length) return error.message;

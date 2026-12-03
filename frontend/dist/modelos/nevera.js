@@ -19,7 +19,8 @@ export async function requestApi(path, method = 'GET', body, options) {
     error.retryAfter = Number(response.headers.get('Retry-After'));
     throw error;
   }
-  return payload;
+  const retryAfter = Number(response.headers.get('Retry-After'));
+  return retryAfter > 0 ? { ...payload, retryAfter } : payload;
 }
 
 const byId = (path, id) => path + '/' + encodeURIComponent(id);

@@ -1,4 +1,4 @@
-import { action, detailList, element, formatDate, group, lotStates, passwordField } from './componentes.js';
+import { action, detailList, element, formatDate, group, lotStates, mensajeConEspera, passwordField } from './componentes.js';
 import { createPasswordChecklist } from './requisitos-clave.js';
 
 export const catalogs = {
@@ -355,7 +355,7 @@ function profileEditor(account, requestCode) {
       const result = await requestCode(destination);
       if (email.input.value.trim() !== destination) return;
       verification = result.data.verificacion_id;
-      status.textContent = result.message;
+      status.textContent = mensajeConEspera(result);
       code.input.focus();
     } catch (error) {
       status.textContent = error.message;

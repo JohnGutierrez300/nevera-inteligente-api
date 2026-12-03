@@ -139,6 +139,13 @@ const RegistroPendiente = mongoose.model('RegistroPendiente', new mongoose.Schem
   vence: { type: Date, expires: 0 }
 }, { collection: 'registros_pendientes', versionKey: false }));
 
+const ReenvioCodigo = mongoose.model('ReenvioCodigo', new mongoose.Schema({
+  _id: String,
+  nivel: Number,
+  reenviarDesde: Date,
+  vence: { type: Date, expires: 0 }
+}, { collection: 'reenvios_codigos', versionKey: false }));
+
 app.get('/api/salud', async (req, res) => {
   res.set('Cache-Control', 'no-store');
   if (mongoose.connection.readyState === 1) {
@@ -736,6 +743,8 @@ app.post('/api/usuarios/login', async (req, res) => {
 const RECUPERACION_DURACION_MS = 30 * 60 * 1000;
 const RECUPERACION_ESPERA_MS = 2 * 60 * 1000;
 const LIMITE_INTENTOS_CODIGO = 5;
+const ESPERAS_REENVIO_MS = [2, 5, 15, 60].map(minutos => minutos * 60_000);
+const DESCANSO_REENVIO_MS = 24 * 60 * 60_000;
 const CAMPOS_RECUPERACION = {
   recuperacion_hash: 1, recuperacion_vence: 1, recuperacion_codigo_hash: 1,
   recuperacion_codigo_intentos: 1, recuperacion_pendiente: 1, eliminacion_codigo: 1, eliminacion_pendiente: 1
@@ -756,9 +765,48 @@ function codigoCoincide(configuracion, guardado, mensaje) {
   return timingSafeEqual(Buffer.from(guardado), Buffer.from(firmarCodigo(configuracion, mensaje, versionada)));
 }
 
+function generarCodigo(configuracion, firmaAnterior, prefijoAnterior) {
+  let codigo;
+  do {
+    codigo = String(randomInt(1_000_000)).padStart(6, '0');
+  } while (codigoCoincide(configuracion, firmaAnterior, prefijoAnterior + codigo));
+  return codigo;
+}
+
 function normalizarCorreo(email) {
   const arroba = email.lastIndexOf('@');
   return email.slice(0, arroba + 1) + email.slice(arroba + 1).toLowerCase();
+}
+
+async function reservarReenvio(res, flujo, destino) {
+  const ahora = new Date();
+  const _id = huella(`${flujo}:${destino}`);
+  const vigente = { $gt: ['$vence', ahora] };
+  const cambios = [
+    { $set: { nivel: { $cond: [vigente,
+      { $min: [{ $add: ['$nivel', 1] }, ESPERAS_REENVIO_MS.length - 1] }, 0] } } },
+    { $set: { reenviarDesde: { $add: [ahora, { $arrayElemAt: [ESPERAS_REENVIO_MS, '$nivel'] }] } } },
+    { $set: { vence: { $add: ['$reenviarDesde', DESCANSO_REENVIO_MS] } } }
+  ];
+  const reservar = upsert => ReenvioCodigo.findOneAndUpdate(
+    { _id, reenviarDesde: { $not: { $gt: ahora } } }, cambios,
+    { upsert, updatePipeline: true, returnDocument: 'after' }
+  ).lean();
+  let reserva;
+  try {
+    reserva = await reservar(true);
+  } catch (error) {
+    if (error.code !== 11000) throw error;
+    reserva = await reservar(false);
+  }
+  const desde = reserva?.reenviarDesde ?? (await ReenvioCodigo.findById(_id).lean())?.reenviarDesde;
+  const segundos = Math.max(1, Math.ceil(((desde ?? ahora) - Date.now()) / 1000));
+  res.set('Retry-After', String(segundos));
+  if (!reserva) {
+    const minutos = Math.ceil(segundos / 60);
+    const espera = segundos < 60 ? `${segundos} segundos` : `${minutos} minutos`;
+    throw new ApiError(429, `Ya solicitaste un código. Vuelve a intentarlo en ${espera}.`);
+  }
 }
 
 function filtroCorreo(email) {
@@ -780,7 +828,6 @@ async function enviarRecuperacion(email, configuracion) {
   if (!cuenta) return;
   const token = randomBytes(32).toString('hex');
   const hash = huella(token);
-  const codigo = String(randomInt(1_000_000)).padStart(6, '0');
   const ahora = Date.now();
   const usuario = await Usuario.findOneAndUpdate({
     _id: cuenta._id, email: cuenta.email,
@@ -791,9 +838,11 @@ async function enviarRecuperacion(email, configuracion) {
   }, { $set: {
     recuperacion_pendiente: hash,
     recuperacion_solicitada: new Date(ahora)
-  } }).select('email').lean();
+  } }).select('email +recuperacion_codigo_hash +recuperacion_hash').lean();
   if (!usuario) return;
 
+  const codigo = generarCodigo(configuracion, usuario.recuperacion_codigo_hash,
+    `nevera-codigo-recuperacion:${usuario.recuperacion_hash}:`);
   const reserva = { _id: usuario._id, email: usuario.email, recuperacion_pendiente: hash };
   const retirarReserva = { recuperacion_pendiente: 1 };
   configuracion.enlace.hash = new URLSearchParams({ restablecer: token }).toString();
@@ -816,13 +865,15 @@ async function enviarRecuperacion(email, configuracion) {
   });
 }
 
-app.post('/api/usuarios/recuperar-contrasena', (req, res) => {
+app.post('/api/usuarios/recuperar-contrasena', async (req, res) => {
   const email = typeof req.body?.email === 'string' ? req.body.email.trim() : '';
   if (!correoValido(email)) {
     throw new ApiError(400, 'Ingresa un correo electrónico válido.');
   }
   const configuracion = configurarCorreo();
   if (!configuracion) throw new ApiError(503, 'La recuperación por correo todavía no está disponible.');
+  res.set('Cache-Control', 'no-store');
+  await reservarReenvio(res, 'recuperacion', normalizarCorreo(email));
   const solicitud = randomUUID();
   void enviarRecuperacion(email, configuracion).catch(error => {
     const categoria = /^GMAIL_(?:TOKEN|ENVIO)_[1-5][0-9]{2}$/.test(error.code)
@@ -892,6 +943,7 @@ app.post('/api/usuarios/solicitar-registro', async (req, res) => {
   if (!correoValido(email)) throw new ApiError(400, 'Ingresa un correo electrónico válido.');
   const configuracion = configurarCorreo();
   if (!configuracion) throw new ApiError(503, 'La verificación de correo no está disponible en este momento.');
+  await reservarReenvio(res, 'verificacion-correo', email.toLowerCase());
 
   const ahora = Date.now();
   const _id = huella(email.toLowerCase());
@@ -899,7 +951,8 @@ app.post('/api/usuarios/solicitar-registro', async (req, res) => {
   const solicitud = huella(verificacion_id);
   const responder = () => res.status(202).json(responseFormat(true,
     'Si el correo está disponible, recibirás un código de verificación.', { verificacion_id }));
-  const codigo = String(randomInt(1_000_000)).padStart(6, '0');
+  const anterior = await RegistroPendiente.findById(_id).select('solicitud codigoHash').lean();
+  const codigo = generarCodigo(configuracion, anterior?.codigoHash, `nevera-registro:${anterior?.solicitud}:`);
   try {
     await RegistroPendiente.updateOne({ _id, reenviarDesde: { $lte: new Date(ahora) } }, { $set: {
       destino: huella(normalizarCorreo(email)), solicitud, codigoHash: firmarCodigo(configuracion, `nevera-registro:${solicitud}:${codigo}`), intentos: 0,
@@ -909,7 +962,8 @@ app.post('/api/usuarios/solicitar-registro', async (req, res) => {
   } catch (error) {
     if (error.code !== 11000) throw error;
     const pendiente = await RegistroPendiente.findById(_id).lean();
-    const espera = Math.max(1, Math.ceil(((pendiente?.reenviarDesde ?? ahora) - Date.now()) / 1000));
+    const espera = Math.max(Number(res.get('Retry-After')),
+      Math.ceil(((pendiente?.reenviarDesde ?? ahora) - Date.now()) / 1000));
     res.set('Retry-After', String(espera));
     throw new ApiError(429, 'Ya se solicitó un código para ese correo. Espera antes de pedir otro.');
   }
@@ -1234,17 +1288,20 @@ app.post('/api/usuarios/:id/codigo-eliminacion', async (req, res) => {
   exigirPropietario(req.usuarioId, req.params.id);
   const configuracion = configurarCorreo();
   if (!configuracion) throw new ApiError(503, 'El envío de códigos todavía no está disponible.');
+  await reservarReenvio(res, 'eliminacion', req.usuarioId);
   const ahora = Date.now();
   const nonce = randomUUID();
-  const codigo = String(randomInt(1_000_000)).padStart(6, '0');
   const sesion = req.sesion._id;
   const filtro = filtroCuentaParaEliminar(req);
-  const cambio = await Usuario.updateOne({
+  const cuenta = await Usuario.findOneAndUpdate({
     ...filtro,
     'eliminacion_codigo.enviar_despues': { $not: { $gt: new Date(ahora) } },
     'eliminacion_pendiente.vence': { $not: { $gt: new Date(ahora) } }
-  }, { $set: { eliminacion_pendiente: { nonce, vence: new Date(ahora + 60_000) } } });
-  if (!cambio.matchedCount) throw new ApiError(429, 'Espera un minuto antes de solicitar otro código.');
+  }, { $set: { eliminacion_pendiente: { nonce, vence: new Date(ahora + 60_000) } } })
+    .select('+eliminacion_codigo').lean();
+  if (!cuenta) throw new ApiError(429, 'Espera un minuto antes de solicitar otro código.');
+  const anterior = cuenta.eliminacion_codigo;
+  const codigo = generarCodigo(configuracion, anterior?.hash, `nevera-eliminacion:${anterior?.sesion}:${anterior?.nonce}:`);
   const reserva = { ...filtro, 'eliminacion_pendiente.nonce': nonce };
   try {
     await enviarCodigoEliminacion(configuracion, req.usuario.email, codigo);
