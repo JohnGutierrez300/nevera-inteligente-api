@@ -337,7 +337,9 @@ const Producto = mongoose.model('Producto', new mongoose.Schema({
 const Inventario = mongoose.model('Inventario', new mongoose.Schema({
   user_nombre: { type: String, ref: 'Usuario', required: true },
   nevera_id: { type: String, required: true, default: NEVERA_PREDETERMINADA },
-  producto_id: { type: String, ref: 'Producto', required: true },
+  producto_id: { type: String, ref: 'Producto' },
+  producto_personal: String,
+  ingrediente_personal: String,
   ingrediente_nombre: { type: String, ref: 'Ingrediente', default: null },
   unidad_medida_nombre: { type: String, ref: 'UnidadMedida', required: true },
   cantidad: { type: Number, required: true, min: 0, validate: Number.isFinite },
@@ -371,11 +373,13 @@ const Ingrediente = mongoose.model('Ingrediente', new mongoose.Schema({
 
 const mealPrepSchema = new mongoose.Schema({
   patron_predictivo_id: { type: String, ref: 'PatronPredictivo', required: true, unique: true },
-  ingrediente_nombre: { type: String, ref: 'Ingrediente', required: true },
+  ingrediente_nombre: { type: String, ref: 'Ingrediente' },
+  ingrediente_personal: String,
   nombre_receta: { type: String, required: true }
 }, { collection: 'meal_preps', versionKey: false });
 
 mealPrepSchema.index({ ingrediente_nombre: 1 });
+mealPrepSchema.index({ ingrediente_personal: 1 });
 const MealPrep = mongoose.models.MealPrep || mongoose.model('MealPrep', mealPrepSchema);
 
 const TIPOS_NOTIFICACION = ['VENCIMIENTO', 'STOCK_BAJO', 'SUGERENCIA'];
@@ -1585,7 +1589,9 @@ function identidadLote(lote) {
   const { user_nombre, nevera_id, producto_id, unidad_medida_nombre, estado } = lote;
   return {
     user_nombre, nevera_id, producto_id, unidad_medida_nombre, estado,
+    producto_personal: lote.producto_personal ?? null,
     ingrediente_nombre: lote.ingrediente_nombre ?? null,
+    ingrediente_personal: lote.ingrediente_personal ?? null,
     fecha_vencimiento: lote.fecha_vencimiento ?? null
   };
 }
@@ -1641,6 +1647,42 @@ function registrarHistorial(item, accion, detalles) {
   });
 }
 
+function nombrePersonal(valor) {
+  if (valor == null || valor === '') return null;
+  if (typeof valor !== 'string' || !valor.trim() || valor.length > 100 || /[\x00-\x1f\x7f]/.test(valor)) {
+    throw new ApiError(400, 'Escribe un nombre personalizado válido de hasta 100 caracteres.');
+  }
+  return valor.trim().normalize('NFC');
+}
+
+function validarAlimentoLote(lote) {
+  if (Boolean(lote.producto_id) === Boolean(lote.producto_personal) ||
+      (lote.ingrediente_nombre && lote.ingrediente_personal)) {
+    throw new ApiError(400, 'Elige un producto y, si quieres, un ingrediente. Usa una opción del catálogo o un nombre personalizado para cada uno.');
+  }
+}
+
+app.get('/api/inventario/nombres-personales', async (req, res) => {
+  const nombres = await HistorialInventario.aggregate([
+    { $match: { 'snapshot_datos.user_nombre': req.usuarioId, $or: [
+      { 'snapshot_datos.producto_personal': { $type: 'string' } },
+      { 'snapshot_datos.ingrediente_personal': { $type: 'string' } }
+    ] } },
+    { $sort: { fecha: -1 } },
+    { $limit: 500 },
+    { $group: {
+      _id: null,
+      productos: { $addToSet: '$snapshot_datos.producto_personal' },
+      ingredientes: { $addToSet: '$snapshot_datos.ingrediente_personal' }
+    } }
+  ]);
+  const recientes = nombres[0];
+  res.json(responseFormat(true, 'Nombres personales obtenidos', {
+    productos: (recientes?.productos ?? []).filter(Boolean).sort(),
+    ingredientes: (recientes?.ingredientes ?? []).filter(Boolean).sort()
+  }));
+});
+
 mutacion('post', '/api/inventario', async req => {
   const cuerpo = cuerpoInventario(req.body);
   const {
@@ -1648,19 +1690,22 @@ mutacion('post', '/api/inventario', async req => {
     cantidad, fecha_vencimiento, ingrediente_nombre, estado = 'EN_NEVERA'
   } = cuerpo;
   exigirPropietario(req.usuarioId, user_nombre);
-  const faltantes = ['producto_id', 'unidad_medida_nombre', 'cantidad']
+  const faltantes = ['unidad_medida_nombre', 'cantidad']
     .filter(campo => cuerpo[campo] == null || cuerpo[campo] === '');
   if (faltantes.length) throw new ApiError(400, `Completa estos campos del lote: ${faltantes.join(', ')}.`);
   exigirEstadoInventario(estado);
   const lote = {
     user_nombre: req.usuarioId,
     nevera_id,
-    producto_id,
+    producto_id: producto_id === '' ? null : producto_id ?? null,
+    producto_personal: nombrePersonal(cuerpo.producto_personal),
+    ingrediente_personal: nombrePersonal(cuerpo.ingrediente_personal),
     ingrediente_nombre: ingrediente_nombre === '' ? null : ingrediente_nombre ?? null,
     unidad_medida_nombre,
     fecha_vencimiento: fechaAltaInventario(fecha_vencimiento),
     estado
   };
+  validarAlimentoLote(lote);
   await validarReferencias(Inventario, lote);
   const entrada = new Inventario({ ...lote, cantidad });
   await entrada.validate();
@@ -1695,7 +1740,10 @@ app.get('/api/inventario', async (req, res, next) => {
       const texto = escaparExpresionRegular(criterio.trim());
       if (texto) {
         const patron = new RegExp(texto, 'i');
-        filtro.producto_id = { $in: await Producto.distinct('_id', { $or: [{ _id: patron }, { nombre: patron }] }) };
+        filtro.$or = [
+          { producto_personal: patron },
+          { producto_id: { $in: await Producto.distinct('_id', { $or: [{ _id: patron }, { nombre: patron }] }) } }
+        ];
       }
     }
     if (nevera_id !== undefined) {
@@ -1747,7 +1795,7 @@ app.get('/api/inventario/resumen', async (req, res) => {
   const proximo = { $and: [tieneFecha, { $gte: [fecha, ahora] }, { $lte: [fecha, limite] }] };
   const [{ conteos, vencimientos }] = await Inventario.aggregate([
     { $match: { user_nombre: req.usuarioId, estado: 'EN_NEVERA', cantidad: { $gt: 0 } } },
-    { $project: { producto_id: 1, nevera_id: 1, fecha_vencimiento: 1 } },
+    { $project: { producto_id: 1, producto_personal: 1, nevera_id: 1, fecha_vencimiento: 1 } },
     { $facet: {
       conteos: [{ $group: {
         _id: null,
@@ -1764,7 +1812,7 @@ app.get('/api/inventario/resumen', async (req, res) => {
           nevera_id: 1,
           fecha_vencimiento: 1,
           vencido,
-          producto_nombre: { $ifNull: [{ $arrayElemAt: ['$producto.nombre', 0] }, '$producto_id'] }
+          producto_nombre: { $ifNull: ['$producto_personal', { $arrayElemAt: ['$producto.nombre', 0] }, '$producto_id'] }
         } }
       ]
     } }
@@ -1785,7 +1833,7 @@ app.get('/api/inventario/:itemId', async (req, res, next) => {
 mutacion('put', '/api/inventario/:itemId', async req => {
   const cuerpo = cuerpoInventario(req.body);
   exigirPropietario(req.usuarioId, cuerpo.user_nombre);
-  const campos = ['nevera_id', 'producto_id', 'unidad_medida_nombre', 'cantidad', 'fecha_vencimiento', 'estado', 'ingrediente_nombre'];
+  const campos = ['nevera_id', 'producto_id', 'unidad_medida_nombre', 'cantidad', 'fecha_vencimiento', 'estado', 'ingrediente_nombre', 'producto_personal', 'ingrediente_personal'];
   const cambios = Object.fromEntries(campos.filter(campo => Object.hasOwn(cuerpo, campo))
     .map(campo => [campo, cuerpo[campo]]));
   if (!Object.keys(cambios).length) throw new ApiError(400, 'Envía al menos un campo del lote para actualizar.');
@@ -1805,6 +1853,13 @@ mutacion('put', '/api/inventario/:itemId', async req => {
       conflicto: 'VERSION', inventario_id: anterior._id
     });
   }
+  for (const campo of ['producto_personal', 'ingrediente_personal']) {
+    if (Object.hasOwn(cambios, campo)) cambios[campo] = nombrePersonal(cambios[campo]);
+  }
+  for (const campo of ['producto_id', 'ingrediente_nombre']) {
+    if (cambios[campo] === '') cambios[campo] = null;
+  }
+  validarAlimentoLote({ ...anterior, ...cambios });
   await validarReferencias(Inventario, cambios);
 
   const guardado = await Inventario.findOneAndUpdate(
@@ -1824,7 +1879,7 @@ mutacion('put', '/api/inventario/:itemId', async req => {
   }
 
   if (anterior.fecha_vencimiento?.getTime() !== guardado.fecha_vencimiento?.getTime()
-      || anterior.nevera_id !== guardado.nevera_id || anterior.producto_id !== guardado.producto_id
+      || anterior.nevera_id !== guardado.nevera_id || anterior.producto_id !== guardado.producto_id || anterior.producto_personal !== guardado.producto_personal
       || anterior.estado !== guardado.estado || (anterior.cantidad > 0) !== (guardado.cantidad > 0)) {
     if (guardado.alerta_vencimiento_generada !== undefined) {
       await Inventario.updateOne({ ...filtro, _id: guardado._id }, { $unset: { alerta_vencimiento_generada: 1 } });
@@ -1949,8 +2004,10 @@ mutacion('delete', '/api/ingredientes/:id', async req => {
 async function datosPlan(body, usuarioId, anterior) {
   const { patron, patron_predictivo_id, ingrediente_nombre, nombre_receta } = body ?? {};
   const nombre = nombre_receta ?? anterior?.nombre_receta;
-  const ingrediente = ingrediente_nombre ?? anterior?.ingrediente_nombre;
-  if (typeof nombre !== 'string' || !nombre.trim() || typeof ingrediente !== 'string' || !ingrediente.trim()) {
+  const cambiaIngrediente = Object.hasOwn(body ?? {}, 'ingrediente_nombre') || Object.hasOwn(body ?? {}, 'ingrediente_personal');
+  const ingrediente = cambiaIngrediente ? ingrediente_nombre || null : anterior?.ingrediente_nombre ?? null;
+  const personal = cambiaIngrediente ? nombrePersonal(body.ingrediente_personal) : anterior?.ingrediente_personal ?? null;
+  if (typeof nombre !== 'string' || !nombre.trim() || Boolean(ingrediente) === Boolean(personal)) {
     throw new ApiError(400, 'Ingresa el nombre del plan y elige un ingrediente.');
   }
   await validarReferencias(MealPrep, { ingrediente_nombre: ingrediente });
@@ -1977,7 +2034,7 @@ async function datosPlan(body, usuarioId, anterior) {
   if (await MealPrep.exists(filtro)) {
     throw new ApiError(200, 'Ya existe un plan de comidas asociado a este patrón predictivo.');
   }
-  return { patron_predictivo_id: patronId, ingrediente_nombre: ingrediente, nombre_receta: nombre.trim() };
+  return { patron_predictivo_id: patronId, ingrediente_nombre: ingrediente, ingrediente_personal: personal, nombre_receta: nombre.trim() };
 }
 
 mutacion('post', '/api/meal_preps', async req => {
@@ -1989,7 +2046,7 @@ mutacion('post', '/api/meal_preps', async req => {
 app.get('/api/meal_preps', async (req, res, next) => {
   try {
     const filtro = await filtroPropietario(MealPrep, req.usuarioId);
-    const { datos, extras } = await consultarLista(MealPrep, req.query, ['nombre_receta', 'ingrediente_nombre'], filtro);
+    const { datos, extras } = await consultarLista(MealPrep, req.query, ['nombre_receta', 'ingrediente_nombre', 'ingrediente_personal'], filtro);
     const patrones_en_uso = extras ? await MealPrep.distinct('patron_predictivo_id', filtro) : undefined;
     res.json({ ...responseFormat(true, 'Lista de planes obtenida', datos), ...extras, patrones_en_uso });
   } catch (error) {
@@ -2013,22 +2070,25 @@ app.get('/api/meal_preps/sugerencias', async (req, res) => {
   const lotes = await Inventario.aggregate([
     { $match: {
       user_nombre: req.usuarioId, estado: 'EN_NEVERA', cantidad: { $gt: 0 },
-      ingrediente_nombre: { $type: 'string' },
-      $or: [{ fecha_vencimiento: null }, { fecha_vencimiento: { $gte: new Date() } }]
+      $and: [
+        { $or: [{ ingrediente_nombre: { $type: 'string' } }, { ingrediente_personal: { $type: 'string' } }] },
+        { $or: [{ fecha_vencimiento: null }, { fecha_vencimiento: { $gte: new Date() } }] }
+      ]
     } },
     { $set: { ordenVencimiento: { $ifNull: ['$fecha_vencimiento', new Date(8.64e15)] } } },
     { $sort: { ordenVencimiento: 1, _id: 1 } },
-    { $group: { _id: '$ingrediente_nombre', lote: { $first: {
-      _id: '$_id', ingrediente_nombre: '$ingrediente_nombre', fecha_vencimiento: '$fecha_vencimiento',
+    { $group: { _id: { catalogo: { $ifNull: ['$ingrediente_nombre', null] }, personal: { $ifNull: ['$ingrediente_personal', null] } }, lote: { $first: {
+      _id: '$_id', ingrediente_nombre: '$ingrediente_nombre', ingrediente_personal: '$ingrediente_personal', fecha_vencimiento: '$fecha_vencimiento',
       ordenVencimiento: '$ordenVencimiento'
     } } } },
     { $replaceWith: '$lote' },
     { $sort: { ordenVencimiento: 1, _id: 1 } },
     { $limit: LIMITE_INGREDIENTES_SUGERIDOS }
   ]).option({ maxTimeMS: 5000 });
-  const ingredientes = lotes.map(lote => lote.ingrediente_nombre);
-  const planes = ingredientes.length ? await MealPrep.aggregate([
-    { $match: { ingrediente_nombre: { $in: ingredientes } } },
+  const ingredientes = lotes.map(lote => lote.ingrediente_nombre).filter(Boolean);
+  const personales = lotes.map(lote => lote.ingrediente_personal).filter(Boolean);
+  const planes = lotes.length ? await MealPrep.aggregate([
+    { $match: { $or: [{ ingrediente_nombre: { $in: ingredientes } }, { ingrediente_personal: { $in: personales } }] } },
     { $lookup: {
       from: PatronPredictivo.collection.collectionName, localField: 'patron_predictivo_id',
       foreignField: '_id', pipeline: [{ $match: { user_nombre: req.usuarioId } }],
@@ -2036,21 +2096,23 @@ app.get('/api/meal_preps/sugerencias', async (req, res) => {
     } },
     { $match: { 'patron.0': { $exists: true } } },
     { $sort: { _id: 1 } },
-    { $group: { _id: '$ingrediente_nombre', plan: { $first: {
+    { $group: { _id: { catalogo: { $ifNull: ['$ingrediente_nombre', null] }, personal: { $ifNull: ['$ingrediente_personal', null] } }, plan: { $first: {
       _id: '$_id', nombre_receta: '$nombre_receta'
     } } } }
   ]).option({ maxTimeMS: 5000 }) : [];
-  const planesPorIngrediente = new Map(planes.map(({ _id, plan }) => [_id, plan]));
+  const claveIngrediente = (catalogo, personal) => JSON.stringify([catalogo ?? null, personal ?? null]);
+  const planesPorIngrediente = new Map(planes.map(({ _id, plan }) => [claveIngrediente(_id.catalogo, _id.personal), plan]));
   const sugerencias = [];
   for (const lote of lotes) {
-    const ingrediente = lote.ingrediente_nombre;
-    const plan = planesPorIngrediente.get(ingrediente);
+    const ingrediente = lote.ingrediente_personal ?? lote.ingrediente_nombre;
+    const plan = planesPorIngrediente.get(claveIngrediente(lote.ingrediente_nombre, lote.ingrediente_personal));
     const clave = ingrediente.normalize('NFD').replace(/\p{Diacritic}/gu, '').toLowerCase().trim();
     const nombre = plan?.nombre_receta ?? IDEAS_POR_INGREDIENTE.get(clave);
     if (nombre) {
       sugerencias.push({
         nombre_receta: nombre,
-        ingrediente_nombre: ingrediente,
+        ingrediente_nombre: lote.ingrediente_nombre ?? null,
+        ingrediente_personal: lote.ingrediente_personal ?? null,
         inventario_id: lote._id,
         fecha_vencimiento: lote.fecha_vencimiento ?? null,
         plan_id: plan?._id ?? null
@@ -2289,14 +2351,14 @@ async function crearAlertaVencimiento(_id, filtro) {
     { returnDocument: 'after', updatePipeline: true }
   ).lean();
   if (!item) return;
-  const producto = await Producto.findById(item.producto_id).select('nombre').lean();
+  const producto = item.producto_id ? await Producto.findById(item.producto_id).select('nombre').lean() : null;
   await crearAviso({
     user_nombre: item.user_nombre,
     nevera_id: item.nevera_id,
     inventario_id: item._id,
     fecha_vencimiento: item.fecha_vencimiento,
     tipo: 'VENCIMIENTO',
-    mensaje: `${producto?.nombre ?? item.producto_id} vence el ${formatearVencimiento.format(item.fecha_vencimiento)} (hora de Colombia) en la nevera ${item.nevera_id}.`
+    mensaje: `${item.producto_personal ?? producto?.nombre ?? item.producto_id} vence el ${formatearVencimiento.format(item.fecha_vencimiento)} (hora de Colombia) en la nevera ${item.nevera_id}.`
   });
 }
 

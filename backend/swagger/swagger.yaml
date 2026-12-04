@@ -863,6 +863,18 @@ paths:
   # ==========================================
   # 7. MÓDULO DE INVENTARIO
   # ==========================================
+  /api/inventario/nombres-personales:
+    get:
+      security:
+        - bearerAuth: []
+      tags: [Inventario]
+      summary: Consultar nombres personalizados recientes del usuario
+      responses:
+        "200":
+          $ref: '#/components/responses/Ok'
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+
   /api/inventario:
     post:
       security:
@@ -1952,8 +1964,20 @@ components:
 
     InventarioInput:
       type: object
-      required: [producto_id, unidad_medida_nombre, cantidad]
+      required: [unidad_medida_nombre, cantidad]
+      description: Envía producto_id o producto_personal. El ingrediente es opcional.
+      anyOf:
+        - required: [producto_id]
+        - required: [producto_personal]
       properties:
+        producto_personal:
+          type: string
+          maxLength: 100
+          nullable: true
+        ingrediente_personal:
+          type: string
+          maxLength: 100
+          nullable: true
         user_nombre:
           type: string
           description: Si se envía, debe coincidir con el ID del usuario de la sesión.
@@ -2007,8 +2031,17 @@ components:
         nevera_id:
           type: string
           example: NEVERA-01
+        producto_personal:
+          type: string
+          maxLength: 100
+          nullable: true
+        ingrediente_personal:
+          type: string
+          maxLength: 100
+          nullable: true
         producto_id:
           type: string
+          nullable: true
           description: "**FK → productos._id.** HTTP 200 con `success: false` si no existe."
           example: PROD-001
         ingrediente_nombre:
@@ -2059,7 +2092,10 @@ components:
       allOf:
         - $ref: '#/components/schemas/MealPrepUpdate'
         - type: object
-          required: [ingrediente_nombre, nombre_receta]
+          required: [nombre_receta]
+          anyOf:
+            - required: [ingrediente_nombre]
+            - required: [ingrediente_personal]
           oneOf:
             - required: [patron_predictivo_id]
             - required: [patron]
@@ -2067,6 +2103,10 @@ components:
     MealPrepUpdate:
       type: object
       properties:
+        ingrediente_personal:
+          type: string
+          maxLength: 100
+          nullable: true
         patron_predictivo_id:
           type: string
           description: "**FK → patrones_predictivos._id** (único por plan). Se valida en tiempo real; si no existe devuelve HTTP 200 con `success: false`."

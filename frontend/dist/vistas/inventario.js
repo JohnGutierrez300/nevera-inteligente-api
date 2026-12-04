@@ -23,7 +23,7 @@ function inventoryTable(lots, products, { onView, onEdit, onDelete }) {
   const body = table.createTBody();
   body.setAttribute('role', 'rowgroup');
   for (const lot of lots) {
-    const name = productNames.get(lot.producto_id) || lot.producto_id;
+    const name = lot.producto_personal ?? (productNames.get(lot.producto_id) || lot.producto_id);
     const row = body.insertRow();
     row.setAttribute('role', 'row');
     const values = [name, numberFormat.format(lot.cantidad) + ' ' + lot.unidad_medida_nombre,
@@ -66,7 +66,50 @@ export function createInventoryView({ onFilter, onPage, onView, onAdd, onEdit, o
   const save = byId('save-lot');
   const cancel = byId('cancel');
   const errorTarget = byId('lot-error');
+  const productSearch = byId('lot-product-search');
   let editing = null;
+  let productOptions = [];
+  const opcionPersonal = '__nombre_personal__';
+  const camposPersonales = [
+    ['producto_id', 'producto_personal', 'productos', 'Producto personalizado…'],
+    ['ingrediente_nombre', 'ingrediente_personal', 'ingredientes', 'Ingrediente personalizado…']
+  ];
+  function actualizarCampoPersonal(select, input) {
+    const personal = select.value === opcionPersonal;
+    input.disabled = input.closest('label').hidden = !personal;
+    input.required = personal;
+  }
+  function datosLote() {
+    const datos = formValues(form);
+    for (const [catalogo, personal] of camposPersonales) {
+      if (datos[catalogo] === opcionPersonal) datos[catalogo] = '';
+      else datos[personal] = '';
+    }
+    return datos;
+  }
+  for (const [catalogo, personal] of camposPersonales) {
+    const select = field(form, catalogo);
+    const input = field(form, personal);
+    select.addEventListener('change', () => {
+      actualizarCampoPersonal(select, input);
+      if (!input.disabled) input.focus();
+    });
+  }
+  productSearch.addEventListener('input', () => {
+    const select = field(form, 'producto_id');
+    const input = field(form, 'producto_personal');
+    const termino = productSearch.value.trim().toLocaleLowerCase('es');
+    const opciones = productOptions.filter(producto => producto.nombre.toLocaleLowerCase('es').includes(termino));
+    const actual = select.value;
+    const seleccionado = opciones.some(producto => producto._id === actual) ? actual : '';
+    fillSelect(form, 'producto_id', opciones, producto => producto.nombre, seleccionado);
+    select.add(new Option('Producto personalizado…', opcionPersonal), 1);
+    if (termino && !opciones.length) {
+      select.value = opcionPersonal;
+      input.value = productSearch.value.trim();
+    }
+    actualizarCampoPersonal(select, input);
+  });
 
   filters.addEventListener('submit', event => {
     event.preventDefault();
@@ -80,7 +123,7 @@ export function createInventoryView({ onFilter, onPage, onView, onAdd, onEdit, o
   dialog.addEventListener('cancel', event => { if (save.disabled) event.preventDefault(); });
   form.addEventListener('submit', event => {
     event.preventDefault();
-    const fields = formValues(form);
+    const fields = datosLote();
     if (!editing) {
       void onSave(fields);
       return;
@@ -115,8 +158,9 @@ export function createInventoryView({ onFilter, onPage, onView, onAdd, onEdit, o
     setSaveBusy(busy) { save.disabled = cancel.disabled = busy; },
     closeEditor() { if (dialog.open) dialog.close(); },
     showError(error) { showLotError(errorTarget, error, onView, onReload); },
-    openEditor(lot, { products, units, ingredients }) {
+    openEditor(lot, { products, units, ingredients, personalNames }) {
       form.reset();
+      productOptions = products;
       showLotError(errorTarget);
       byId('lot-title').textContent = lot?._id ? 'Editar lote' : 'Agregar lote';
       const vencimiento = field(form, 'fecha_vencimiento');
@@ -125,6 +169,17 @@ export function createInventoryView({ onFilter, onPage, onView, onAdd, onEdit, o
       fillSelect(form, 'producto_id', products, product => product.nombre, lot?.producto_id);
       fillSelect(form, 'unidad_medida_nombre', units, unit => unit._id, lot?.unidad_medida_nombre);
       fillSelect(form, 'ingrediente_nombre', ingredients, ingredient => ingredient._id, lot?.ingrediente_nombre, 'Sin ingrediente');
+      for (const [catalogo, personal, tipo, label] of camposPersonales) {
+        const select = field(form, catalogo);
+        const input = field(form, personal);
+        select.add(new Option(label, opcionPersonal), 1);
+        input.list.replaceChildren(...(personalNames?.[tipo] ?? []).map(nombre => new Option(nombre, nombre)));
+        if (lot?.[personal]) {
+          select.value = opcionPersonal;
+          input.value = lot[personal];
+        }
+        actualizarCampoPersonal(select, input);
+      }
       if (lot) {
         for (const name of ['nevera_id', 'cantidad', 'estado']) field(form, name).value = lot[name];
         if (lot.fecha_vencimiento) {
@@ -132,7 +187,7 @@ export function createInventoryView({ onFilter, onPage, onView, onAdd, onEdit, o
           if (Number.isFinite(bogota.getTime())) vencimiento.value = bogota.toISOString().slice(0, -1);
         }
       }
-      editing = lot ? { fields: formValues(form), version: lot.version ?? 0 } : null;
+      editing = lot ? { fields: datosLote(), version: lot.version ?? 0 } : null;
       dialog.showModal();
     },
     clear() {
@@ -144,7 +199,7 @@ export function createInventoryView({ onFilter, onPage, onView, onAdd, onEdit, o
 }
 
 export function lotDetails(lot, products, { onEdit, onStatus }) {
-  const title = products.find(product => product._id === lot.producto_id)?.nombre ?? lot.producto_id;
+  const title = lot.producto_personal ?? products.find(product => product._id === lot.producto_id)?.nombre ?? lot.producto_id;
   const buttons = [action('Editar lote', () => onEdit(lot), 'text-button button-edit')];
   if (lot.estado === 'EN_NEVERA') {
     buttons.push(
@@ -159,7 +214,7 @@ export function lotDetails(lot, products, { onEdit, onStatus }) {
       ['Nevera', lot.nevera_id],
       ['Vencimiento', formatDate(lot.fecha_vencimiento)],
       ['Estado', lotStates[lot.estado] ?? lot.estado],
-      ['Ingrediente para sugerencias', lot.ingrediente_nombre || 'Sin ingrediente']
+      ['Ingrediente para sugerencias', lot.ingrediente_personal || lot.ingrediente_nombre || 'Sin ingrediente']
     ]
   };
 }

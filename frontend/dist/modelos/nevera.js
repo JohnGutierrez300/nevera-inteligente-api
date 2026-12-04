@@ -46,7 +46,11 @@ function lotPayload(fields) {
 
 function planPayload(fields, createPattern) {
   const { nombre_receta, ingrediente_nombre, patron_predictivo_id, frecuencia_compra_dias, probabilidad_desperdicio } = fields;
-  const payload = { nombre_receta: nombre_receta.trim(), ingrediente_nombre };
+  const payload = {
+    nombre_receta: nombre_receta.trim(),
+    ingrediente_nombre: ingrediente_nombre === '__nombre_personal__' ? null : ingrediente_nombre,
+    ingrediente_personal: fields.ingrediente_personal ?? null
+  };
   if (createPattern) {
     payload.patron = {};
     if (frecuencia_compra_dias !== '') payload.patron.frecuencia_compra_dias = Number(frecuencia_compra_dias);
@@ -122,6 +126,7 @@ export function createModel(request) {
       remove: (id, verification) => request(byId('/usuarios', id), 'DELETE', verification)
     },
     inventory: {
+      personalNames: () => read('/inventario/nombres-personales'),
       summary: () => read('/inventario/resumen'),
       list: filters => request(inventoryUrl(filters)),
       get: id => read(byId('/inventario', id)),

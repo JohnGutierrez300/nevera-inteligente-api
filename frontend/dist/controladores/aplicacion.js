@@ -298,15 +298,16 @@ export function startApp() {
     inventory.setAddBusy(true);
     notice();
     try {
-      const [products, units, ingredients] = await Promise.all([
-        model.catalog.list('productos'), model.catalog.list('unidades_medida'), model.catalog.list('ingredientes')
+      const [products, units, ingredients, personalNames] = await Promise.all([
+        model.catalog.list('productos'), model.catalog.list('unidades_medida'), model.catalog.list('ingredientes'),
+        model.inventory.personalNames().catch(() => null)
       ]);
       if (generation !== viewRequest || inventory.editorOpen) return;
-      if (!lot && (!products.length || !units.length)) {
-        throw new Error('El catálogo necesita al menos un producto y una unidad de medida. Puedes consultarlo en Catálogo.');
+      if (!lot && !units.length) {
+        throw new Error('El catálogo necesita al menos una unidad de medida. Puedes consultarlo en Catálogo.');
       }
       editingId = lot?._id || '';
-      inventory.openEditor(lot, { products, units, ingredients });
+      inventory.openEditor(lot, { products, units, ingredients, personalNames });
     } catch (error) {
       if (generation === viewRequest) notice(error);
     } finally {

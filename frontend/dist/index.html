@@ -209,8 +209,13 @@
   <dialog id="lot-dialog">
     <form id="lot-form">
       <h2 id="lot-title">Agregar lote</h2>
+      <label>Buscar producto<input id="lot-product-search" type="search" maxlength="100" autocomplete="off"></label>
       <label>Producto<select name="producto_id" required></select></label>
+      <label hidden>Nombre del producto<input name="producto_personal" maxlength="100" list="productos-personales" disabled></label>
+      <datalist id="productos-personales"></datalist>
       <label>Ingrediente para sugerencias<select name="ingrediente_nombre"></select></label>
+      <label hidden>Nombre del ingrediente<input name="ingrediente_personal" maxlength="100" list="ingredientes-personales" disabled></label>
+      <datalist id="ingredientes-personales"></datalist>
       <label>Nevera<input name="nevera_id" value="NEVERA-01" required></label>
       <div class="form-row">
         <label>Cantidad<input name="cantidad" type="number" min="0" step="any" required></label>

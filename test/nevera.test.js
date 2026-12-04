@@ -1932,6 +1932,53 @@ function emailAlternativo(email) {
   return 'otro-' + email;
 }
 
+test('Un alimento personalizado se guarda con su nombre y solo aparece para su propietario', async () => {
+  const lote = await correcto('/inventario', {
+    ...usuario, method: 'POST', body: {
+      producto_personal: 'Pargo rojo personal', ingrediente_personal: 'Pargo del Caribe',
+      unidad_medida_nombre: 'Litro', cantidad: 2
+    }
+  });
+  assert.equal(lote.producto_personal, 'Pargo rojo personal');
+  const encontrados = await correcto('/inventario?busqueda=Pargo', usuario);
+  assert.ok(encontrados.some(item => item._id === lote._id));
+  const encontradosAjenos = await correcto('/inventario?busqueda=Pargo', admin);
+  assert.ok(encontradosAjenos.every(item => item._id !== lote._id));
+  const nombres = await correcto('/inventario/nombres-personales', usuario);
+  assert.ok(nombres.productos.includes(lote.producto_personal));
+  assert.ok(nombres.ingredientes.includes(lote.ingrediente_personal));
+  assert.ok(!(await correcto('/inventario/nombres-personales', admin)).productos.includes(lote.producto_personal));
+  const plan = await correcto('/meal_preps', {
+    ...usuario, method: 'POST', body: {
+      nombre_receta: 'Pargo al horno', ingrediente_personal: lote.ingrediente_personal, patron: {}
+    }
+  });
+  const sugerencias = await correcto('/meal_preps/sugerencias', usuario);
+  assert.ok(sugerencias.some(sugerencia => sugerencia.plan_id === plan._id && sugerencia.inventario_id === lote._id));
+});
+
+test('La búsqueda del lote permite usar un producto nuevo y recordarlo después', { timeout: 35_000 }, async t => {
+  const id = '7097';
+  await correcto('/usuarios', { method: 'POST', body: datosCuenta(id) });
+  const navegador = await abrirNavegador(t);
+  const pagina = await navegador.newPage();
+  await entrar(pagina, id);
+  await pagina.getByRole('button', { name: 'Inventario', exact: true }).click();
+  const abrir = pagina.getByRole('button', { name: 'Agregar lote', exact: true });
+  await abrir.click();
+  const form = pagina.locator('#lot-form');
+  await form.getByLabel('Buscar producto').fill('Pargo de la lonja');
+  assert.equal(await form.getByLabel('Nombre del producto').inputValue(), 'Pargo de la lonja');
+  await form.locator('select[name=ingrediente_nombre]').selectOption({ label: 'Ingrediente personalizado…' });
+  await form.getByLabel('Nombre del ingrediente').fill('Pargo del Pacífico');
+  await form.locator('select[name=unidad_medida_nombre]').selectOption('Litro');
+  await form.locator('input[name=cantidad]').fill('2');
+  await form.locator('#save-lot').click();
+  await pagina.getByText('Pargo de la lonja', { exact: true }).waitFor();
+  await abrir.click();
+  await form.locator('#productos-personales option[value="Pargo de la lonja"]').waitFor({ state: 'attached' });
+});
+
 test('La ruta de salud detecta cuando MongoDB deja de responder', { timeout: 35_000 }, async () => {
   assert.equal((await api('/salud')).status, 200);
   await replica.stop();

@@ -80,11 +80,12 @@ export function createDashboardController({
   async function editPlan(plan, suggestion, patterns, used) {
     const generation = getGeneration();
     try {
-      const ingredients = await model.catalog.list('ingredientes');
+      const [ingredients, personalNames] = await Promise.all([
+        model.catalog.list('ingredientes'), model.inventory.personalNames().catch(() => null)
+      ]);
       if (generation !== getGeneration()) return;
-      if (!ingredients.length) throw new Error('El catálogo necesita al menos un ingrediente para crear planes.');
       const available = patterns.filter(pattern => !used.has(pattern._id) || pattern._id === plan?.patron_predictivo_id);
-      edit(view.planEditor({ plan, suggestion, ingredients, patterns: available }), async fields => {
+      edit(view.planEditor({ plan, suggestion, ingredients, personalNames, patterns: available }), async fields => {
         const createPattern = !available.length || Boolean(fields.crear_patron);
         const response = await model.plans.save(plan?._id, fields, createPattern);
         return response.message;

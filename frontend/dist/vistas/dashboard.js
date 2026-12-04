@@ -108,14 +108,31 @@ function patternSummary(pattern) {
   return values.join(' · ') || 'Patrón sin datos registrados';
 }
 
-function planEditor({ plan, suggestion, ingredients, patterns }) {
+function planEditor({ plan, suggestion, ingredients, personalNames, patterns }) {
   const name = labelInput('Nombre del plan', 'nombre_receta', {
     required: true, value: plan?.nombre_receta ?? suggestion?.nombre_receta ?? ''
   });
+  const personalValue = '__nombre_personal__';
+  const selectedPersonal = plan?.ingrediente_personal ?? suggestion?.ingrediente_personal;
   const ingredient = labelSelect('Ingrediente', 'ingrediente_nombre',
-    [['', 'Selecciona un ingrediente'], ...ingredients.map(item => [item._id, item._id])],
-    plan?.ingrediente_nombre ?? suggestion?.ingrediente_nombre ?? '');
+    [['', 'Selecciona un ingrediente'], ...ingredients.map(item => [item._id, item._id]), [personalValue, 'Ingrediente personalizado…']],
+    selectedPersonal ? personalValue : plan?.ingrediente_nombre ?? suggestion?.ingrediente_nombre ?? '');
   ingredient.select.required = true;
+  const personal = labelInput('Nombre del ingrediente', 'ingrediente_personal', {
+    value: selectedPersonal ?? '', maxLength: 100
+  });
+  personal.input.setAttribute('list', 'plan-ingredientes-personales');
+  const options = element('datalist');
+  options.id = 'plan-ingredientes-personales';
+  options.append(...(personalNames?.ingredientes ?? []).map(nombre => new Option(nombre, nombre)));
+  personal.wrapper.append(options);
+  function togglePersonal() {
+    const visible = ingredient.select.value === personalValue;
+    personal.wrapper.hidden = personal.input.disabled = !visible;
+    personal.input.required = visible;
+  }
+  ingredient.select.addEventListener('change', togglePersonal);
+  togglePersonal();
   const pattern = labelSelect('Patrón de compra', 'patron_predictivo_id', [
     ['', 'Selecciona un patrón'],
     ...patterns.map((item, index) => [item._id, 'Patrón ' + (index + 1) + ' · ' + patternSummary(item)])
@@ -138,7 +155,7 @@ function planEditor({ plan, suggestion, ingredients, patterns }) {
   create.input.addEventListener('change', togglePattern);
   return {
     title: plan ? 'Editar plan de comida' : 'Nuevo plan de comida',
-    fields: [name.wrapper, ingredient.wrapper, pattern.wrapper, create.wrapper, newPattern]
+    fields: [name.wrapper, ingredient.wrapper, personal.wrapper, pattern.wrapper, create.wrapper, newPattern]
   };
 }
 
@@ -146,7 +163,7 @@ function planDetails(plan, patterns) {
   const pattern = patterns.find(item => item._id === plan.patron_predictivo_id);
   return {
     title: plan.nombre_receta,
-    entries: [['Ingrediente', plan.ingrediente_nombre], ['Patrón de compra', patternSummary(pattern)]]
+    entries: [['Ingrediente', plan.ingrediente_personal ?? plan.ingrediente_nombre], ['Patrón de compra', patternSummary(pattern)]]
   };
 }
 
@@ -179,7 +196,7 @@ function plans(items, suggestions, { unusedPatterns, onEdit, onDetail, onDelete,
   filters, pagination, onSearch, onPage }) {
   const plansSection = section('Mis planes', action('Nuevo plan', () => onEdit(), 'primary button-add'));
   plansSection.append(searchForm('Buscar planes', filters, [], onSearch));
-  plansSection.append(list(items, plan => row(plan.nombre_receta, plan.ingrediente_nombre, [
+  plansSection.append(list(items, plan => row(plan.nombre_receta, plan.ingrediente_personal ?? plan.ingrediente_nombre, [
     action('Ver plan', () => onDetail(plan._id), 'text-button button-view'),
     action('Editar', () => onEdit(plan), 'text-button button-edit'),
     action('Eliminar', () => onDelete(plan), 'text-button danger')
@@ -188,7 +205,7 @@ function plans(items, suggestions, { unusedPatterns, onEdit, onDetail, onDelete,
 
   const suggestionsSection = section('Ideas según tu inventario');
   suggestionsSection.append(list(suggestions, idea => row(
-    idea.nombre_receta, 'Ingrediente disponible · ' + idea.ingrediente_nombre, [
+    idea.nombre_receta, 'Ingrediente disponible · ' + (idea.ingrediente_personal ?? idea.ingrediente_nombre), [
       action('Ver lote', () => onViewLot(idea.inventario_id), 'text-button button-view'),
       idea.plan_id
         ? action('Ver plan', () => onDetail(idea.plan_id), 'text-button button-view')
@@ -244,6 +261,7 @@ function alerts(items, { pagina, hay_siguiente }, filters, { onToggle, onDelete,
 }
 
 function historyName(log, names) {
+  if (log.snapshot_datos?.producto_personal) return log.snapshot_datos.producto_personal;
   const product = log.snapshot_datos?.producto_id;
   return product ? names.get(product) ?? 'Producto ' + product : 'Lote de inventario';
 }
