@@ -1,6 +1,6 @@
 import { createModel, requestApi } from '../modelos/nevera.js';
 import { createAppView, viewTitles } from '../vistas/aplicacion.js';
-import { mensajeConEspera, notice } from '../vistas/componentes.js';
+import { mensajeConEspera, notice, securityNotice } from '../vistas/componentes.js';
 import { createDialogs } from '../vistas/dialogos.js';
 import { createInventoryView, lotDeletionMessage, lotDetails } from '../vistas/inventario.js';
 import { createSessionView } from '../vistas/sesion.js';
@@ -87,7 +87,7 @@ export function startApp() {
       notifications.sync(summary);
       app.showNotificationPreview(summary.recientes);
     },
-    onAccountDeleted: endSession,
+    onAccountDeleted: message => endSession(message, 'deleted'),
     onProfileSaved(profile, passwordChanged) {
       if (passwordChanged) {
         endSession('Contraseña cambiada. Inicia sesión con la nueva contraseña.');
@@ -114,7 +114,7 @@ export function startApp() {
     return loaded;
   }
 
-  function endSession(message = '') {
+  function endSession(message = '', feedbackType = 'security') {
     idle.stop();
     notifications.stop();
     dashboard.resetNotifications();
@@ -129,7 +129,7 @@ export function startApp() {
     app.showUnread(0);
     showSession(false);
     session.select('login', false);
-    notice(message);
+    notice(message, false, feedbackType);
   }
 
   async function submitAuth(credentials, registering) {
@@ -151,8 +151,8 @@ export function startApp() {
         session.blockLogin(credentials.nombre, error.retryAfter);
       } else {
         if (!registering && error.status === 409) session.clearLoginLock(credentials.nombre);
-        notice(error);
       }
+      securityNotice(error);
     }
   }
 
@@ -162,7 +162,7 @@ export function startApp() {
     if (generation !== viewRequest) return;
     pendingRegistration = { ...credentials, verificacion_id: response.data.verificacion_id };
     session.showRegistrationVerification(credentials.email);
-    notice(mensajeConEspera(response));
+    securityNotice(mensajeConEspera(response));
   }
 
   async function resendRegistration() {
@@ -170,7 +170,7 @@ export function startApp() {
     try {
       await requestRegistration(pendingRegistration);
     } catch (error) {
-      notice(error);
+      securityNotice(error);
     }
   }
 
@@ -183,9 +183,9 @@ export function startApp() {
       pendingRegistration = undefined;
       session.setRegistration(false);
       session.select('login');
-      notice('Cuenta creada. Ya puedes iniciar sesión.');
+      securityNotice('Cuenta creada. Ya puedes iniciar sesión.');
     } catch (error) {
-      if (generation === viewRequest) notice(error);
+      if (generation === viewRequest) securityNotice(error);
     }
   }
 
@@ -195,7 +195,7 @@ export function startApp() {
       await model.account.signOut();
       endSession('Sesión cerrada.');
     } catch (error) {
-      if (user) notice(error);
+      if (user) securityNotice(error);
     } finally {
       app.setLogoutBusy(false);
     }
@@ -209,9 +209,9 @@ export function startApp() {
       if (generation !== viewRequest) return;
       recoveryToken = '';
       session.showPasswordReset(email.trim());
-      notice(mensajeConEspera(response));
+      securityNotice(mensajeConEspera(response));
     } catch (error) {
-      if (generation === viewRequest) notice(error);
+      if (generation === viewRequest) securityNotice(error);
     }
   }
 
@@ -227,9 +227,9 @@ export function startApp() {
       session.resetPasswordForm();
       session.setRegistration(false);
       session.select('login');
-      notice(response.message);
+      securityNotice(response.message);
     } catch (error) {
-      if (generation === viewRequest) notice(error);
+      if (generation === viewRequest) securityNotice(error);
     }
   }
 
@@ -403,7 +403,7 @@ export function startApp() {
       try {
         const response = await model.inventory.remove(id);
         if (user !== active) return;
-        notice(response.message);
+        notice(response.message, false, 'deleted');
         void refreshUnread();
         await loadView();
       } catch (error) {
@@ -441,7 +441,7 @@ export function startApp() {
       session.showPasswordReset();
     } else {
       session.select('forgot');
-      notice('El enlace no es válido. Solicita uno nuevo.', true);
+      notice('El enlace no es válido. Solicita uno nuevo.', true, 'security-error');
     }
     return true;
   }

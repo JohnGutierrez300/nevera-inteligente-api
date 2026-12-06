@@ -827,6 +827,18 @@ async function abrirNavegador(t) {
   return navegador;
 }
 
+async function verificarAvisoCentrado(pagina, tipo, mensaje) {
+  const aviso = pagina.locator(`#notice[data-type="${tipo}"]`);
+  await aviso.getByText(mensaje).waitFor();
+  const centrado = await aviso.evaluate(elemento => {
+    const caja = elemento.getBoundingClientRect();
+    return Math.abs(caja.left + caja.width / 2 - innerWidth / 2) <= 2 &&
+      Math.abs(caja.top + caja.height / 2 - innerHeight / 2) <= 2;
+  });
+  assert.equal(centrado, true);
+  return aviso;
+}
+
 async function enviarLogin(pagina, id, direccion = baseUrl + '/app/') {
   pagina.setDefaultTimeout(8000);
   await pagina.goto(direccion);
@@ -872,6 +884,7 @@ test('El login muestra una espera temporal y el código por correo permite resta
 
   for (let intento = 1; intento <= 6; intento++) {
     assert.equal(await enviarClave(otraClave), intento === 6 ? 429 : 401);
+    if (intento === 1) await verificarAvisoCentrado(pagina, 'security-error', /Credenciales inválidas/i);
   }
   await aviso.waitFor();
   assert.match(await tiempo.textContent(), /^\d+:[0-5]\d$/);
@@ -1162,7 +1175,7 @@ test('La inactividad cierra la vista tras siete minutos y usar el teclado reinic
   assert.ok(await pagina.locator('#dashboard').isVisible());
   await sesiones.updateOne(filtro, { $set: { actividad_hasta: new Date(Date.now() - 1) } });
   await pagina.clock.fastForward(3_000);
-  await pagina.getByText(/Tu sesión se cerró tras 7 minutos de inactividad/).waitFor();
+  await verificarAvisoCentrado(pagina, 'security', /Tu sesión se cerró tras 7 minutos de inactividad/);
   assert.ok(await pagina.locator('#login').isVisible());
   assert.ok(await pagina.locator('#dashboard').isHidden());
   await entrar(await navegador.newPage(), id);
@@ -1460,7 +1473,9 @@ test('El servidor local carga el frontend MVC y permite usar planes, avisos, cat
   await confirmar.getByRole('button', { name: 'Eliminar plan', exact: true }).click();
   await borrarPatron.click();
   await confirmar.getByRole('button', { name: 'Eliminar patrón', exact: true }).click();
-  await pagina.getByText('Patrón predictivo eliminado exitosamente', { exact: true }).waitFor();
+  const eliminacion = await verificarAvisoCentrado(pagina, 'deleted', 'Patrón predictivo eliminado exitosamente');
+  await eliminacion.getByRole('button', { name: 'Cerrar mensaje' }).click();
+  await eliminacion.waitFor({ state: 'hidden' });
   await pagina.getByRole('heading', { name: 'Patrones sin uso' }).waitFor({ state: 'hidden' });
 
   await irA('alerts');

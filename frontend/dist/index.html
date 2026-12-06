@@ -46,7 +46,6 @@
     </dialog>
   </aside>
   <main>
-    <p id="notice" role="status" aria-live="polite" hidden></p>
     <section id="session-check" class="session-check" aria-label="Estado de la sesión">
       <p id="session-status" role="status">Comprobando tu sesión…</p>
       <button id="retry-session" class="secondary" type="button" hidden>Reintentar</button>
@@ -292,5 +291,13 @@
       </div>
     </form>
   </dialog>
+  <aside id="notice" class="center-notice" hidden>
+    <span id="notice-icon" class="center-notice-icon" aria-hidden="true"></span>
+    <div role="status" aria-live="polite" aria-atomic="true">
+      <strong id="notice-title"></strong>
+      <p id="notice-message"></p>
+    </div>
+    <button id="notice-close" type="button" class="center-notice-close" aria-label="Cerrar mensaje">×</button>
+  </aside>
 </body>
 </html>

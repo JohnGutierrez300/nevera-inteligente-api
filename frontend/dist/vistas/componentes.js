@@ -55,11 +55,40 @@ export function errorMessage(error) {
   return `${error.message}. Registros vinculados (${related.join(', ')}).`;
 }
 
-export function notice(value = '', isError = value instanceof Error) {
+const noticeTypes = {
+  success: ['Operación completada', '✓'],
+  deleted: ['Eliminado exitosamente', '✓'],
+  security: ['Seguridad de tu cuenta', 'i'],
+  'security-error': ['Aviso de seguridad', '!'],
+  error: ['No se pudo completar', '!']
+};
+let noticeTimer;
+
+function closeNotice() {
+  clearTimeout(noticeTimer);
+  byId('notice').hidden = true;
+}
+
+byId('notice-close').addEventListener('click', closeNotice);
+
+export function notice(value = '', isError = value instanceof Error, type = isError ? 'error' : 'success') {
+  closeNotice();
+  if (!value) return;
   const status = byId('notice');
-  status.textContent = value instanceof Error ? errorMessage(value) : value;
-  status.classList.toggle('error', isError);
-  status.hidden = !value;
+  const [title, icon] = noticeTypes[type];
+  status.dataset.type = type;
+  byId('notice-icon').textContent = icon;
+  byId('notice-title').textContent = title;
+  status.hidden = false;
+  byId('notice-message').textContent = value instanceof Error ? errorMessage(value) : value;
+  noticeTimer = setTimeout(() => {
+    if (!status.contains(document.activeElement)) closeNotice();
+  }, isError || type === 'security' ? 9000 : 5000);
+}
+
+export function securityNotice(value) {
+  const isError = value instanceof Error;
+  notice(value, isError, isError ? 'security-error' : 'security');
 }
 
 function setPasswordVisibility(input, toggle, visible) {

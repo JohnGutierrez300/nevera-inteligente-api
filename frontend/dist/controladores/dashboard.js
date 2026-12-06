@@ -30,14 +30,14 @@ export function createDashboardController({
     });
   }
 
-  async function mutate(send, setBusy) {
+  async function mutate(send, setBusy, deleted = false) {
     const account = getProfile();
     if (!account) return;
     setBusy?.(true);
     try {
       const response = await send();
       if (getProfile() !== account) return;
-      notice(response.message);
+      notice(response.message, false, deleted ? 'deleted' : 'success');
       await reload();
     } catch (error) {
       if (getProfile() === account) notice(error);
@@ -47,7 +47,7 @@ export function createDashboardController({
   }
 
   function remove(title, message, label, send, setBusy) {
-    dialogs.confirm(title, message + ' Esta acción no se puede deshacer.', label, () => mutate(send, setBusy));
+    dialogs.confirm(title, message + ' Esta acción no se puede deshacer.', label, () => mutate(send, setBusy, true));
   }
 
   async function loadNotifications() {
