@@ -1,6 +1,6 @@
 import { createModel, requestApi } from '../modelos/nevera.js';
 import { createAppView, viewTitles } from '../vistas/aplicacion.js';
-import { mensajeConEspera, notice, securityNotice } from '../vistas/componentes.js';
+import { mensajeConEspera, notice, securityNotice, showConfirmation } from '../vistas/componentes.js';
 import { createDialogs } from '../vistas/dialogos.js';
 import { createInventoryView, lotDeletionMessage, lotDetails } from '../vistas/inventario.js';
 import { createSessionView } from '../vistas/sesion.js';
@@ -378,12 +378,8 @@ export function startApp() {
       const response = await model.inventory.save(id, fields);
       if (user !== active) return;
       inventory.closeEditor();
-      if (id) {
-        notice();
-        dialogs.showUpdated();
-      } else {
-        notice(response.message, false, 'created');
-      }
+      if (id) showConfirmation('updated');
+      else notice(response.message, false, 'created');
       void refreshUnread();
       await loadView();
     } catch (error) {

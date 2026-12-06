@@ -72,6 +72,26 @@ const noticeTypes = {
   error: ['No se pudo completar', '!']
 };
 let noticeTimer;
+let confirmationTimer;
+
+export function closeConfirmation() {
+  clearTimeout(confirmationTimer);
+  const dialog = byId('update-dialog');
+  if (dialog.open) dialog.close();
+}
+
+export function showConfirmation(type, message = '') {
+  closeNotice();
+  clearTimeout(confirmationTimer);
+  const dialog = byId('update-dialog');
+  const detail = byId('update-message');
+  dialog.dataset.type = type;
+  byId('update-title').textContent = noticeTypes[type][0];
+  detail.textContent = message;
+  detail.hidden = !message;
+  if (!dialog.open) dialog.showModal();
+  confirmationTimer = setTimeout(closeConfirmation, 3000);
+}
 
 function closeNotice() {
   clearTimeout(noticeTimer);
@@ -82,6 +102,11 @@ byId('notice-close').addEventListener('click', closeNotice);
 
 export function notice(value = '', isError = value instanceof Error, type = isError ? 'error' : 'success') {
   closeNotice();
+  if (value && !isError) {
+    showConfirmation(type, value);
+    return;
+  }
+  closeConfirmation();
   if (!value) return;
   const status = byId('notice');
   const [title, icon] = noticeTypes[type];
@@ -92,7 +117,7 @@ export function notice(value = '', isError = value instanceof Error, type = isEr
   byId('notice-message').textContent = value instanceof Error ? errorMessage(value) : value;
   noticeTimer = setTimeout(() => {
     if (!status.contains(document.activeElement)) closeNotice();
-  }, isError || type === 'security' ? 9000 : 5000);
+  }, 9000);
 }
 
 export function securityNotice(value, type) {

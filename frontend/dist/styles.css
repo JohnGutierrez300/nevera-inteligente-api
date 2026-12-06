@@ -721,7 +721,7 @@ button.notification-bell[data-unread], button.notification-bell[data-unread]:hov
   pointer-events: none;
 }
 
-body:has(#notice:not([hidden])) #notification-toast { visibility: hidden; }
+body:has(#notice:not([hidden]), #update-dialog[open]) #notification-toast { visibility: hidden; }
 .view-retry { display: flex; justify-content: center; padding: 1.4rem 0; }
 .notification-toast button { pointer-events: auto; }
 .notification-toast strong { color: #634712; }
@@ -1087,6 +1087,28 @@ dialog::backdrop { background: #0d271f9e; backdrop-filter: blur(5px); }
 }
 
 #update-title { margin-bottom: 1.1rem; }
+
+#update-message {
+  margin: -.35rem 0 1.1rem;
+  color: var(--muted);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+#update-dialog[data-type="deleted"] .update-check {
+  border-color: #e3bbc4;
+  color: #8a3341;
+  background: #fae9ec;
+}
+
+#update-dialog[data-type="security"] .update-check,
+#update-dialog[data-type="logout"] .update-check,
+#update-dialog[data-type="password-updated"] .update-check,
+#update-dialog[data-type="code-sent"] .update-check {
+  border-color: #bdcde1;
+  color: #285782;
+  background: #e6f1fd;
+}
 
 .delete-confirm {
   border-color: #a52f34;

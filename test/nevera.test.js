@@ -828,19 +828,29 @@ async function abrirNavegador(t) {
 }
 
 async function verificarAvisoCentrado(pagina, tipo, mensaje) {
-  const aviso = pagina.locator(`#notice[data-type="${tipo}"]`);
+  const aviso = pagina.locator(`#notice[data-type="${tipo}"]:not([hidden]), #update-dialog[data-type="${tipo}"][open]`);
   await aviso.getByText(mensaje).waitFor();
   await verificarCentrado(aviso);
+  if (!['error', 'security-error', 'login-blocked'].includes(tipo)) {
+    assert.ok(await aviso.evaluate(elemento => elemento.matches(':modal')));
+    assert.ok(await aviso.getByRole('button', { name: 'Aceptar', exact: true }).isVisible());
+  }
   return aviso;
 }
 
 async function verificarCentrado(aviso) {
-  const centrado = await aviso.evaluate(elemento => {
+  const centrado = await aviso.evaluate(async elemento => {
+    await Promise.allSettled(elemento.getAnimations().map(animacion => animacion.finished));
     const caja = elemento.getBoundingClientRect();
     return Math.abs(caja.left + caja.width / 2 - innerWidth / 2) <= 2 &&
       Math.abs(caja.top + caja.height / 2 - innerHeight / 2) <= 2;
   });
   assert.equal(centrado, true);
+}
+
+async function aceptarAviso(pagina, tipo, texto) {
+  const aviso = await verificarAvisoCentrado(pagina, tipo, texto);
+  await aviso.getByRole('button', { name: 'Aceptar', exact: true }).click();
 }
 
 async function enviarLogin(pagina, id, direccion = baseUrl + '/app/') {
@@ -946,7 +956,7 @@ test('El login muestra una espera temporal y el código por correo permite resta
   await pagina.getByText(/El código es incorrecto/).waitFor();
   await codigoWeb.fill(codigo);
   await guardar.click();
-  await pagina.getByText('Contraseña actualizada. Ya puedes iniciar sesión.', { exact: true }).waitFor();
+  await aceptarAviso(pagina, 'password-updated', 'Contraseña actualizada. Ya puedes iniciar sesión.');
   assert.equal(await intentos.findOne(filtro), null);
   assert.equal((await api('/usuarios/me', sesionAnterior)).status, 401);
   const repetir = campos => api('/usuarios/restablecer-contrasena', { method: 'POST', body: { ...campos, password: clave } });
@@ -1007,6 +1017,7 @@ test('El registro muestra y valida cada requisito de contraseña mientras se esc
   await pagina.locator('#auth input[name=email]').fill('registro-requisitos@example.test');
   await boton.click();
   const verificar = pagina.locator('#verify-registration');
+  await aceptarAviso(pagina, 'code-sent', 'Solicitud por correo recibida');
   await verificar.locator('input[name=codigo]').fill(await leerCodigoRegistro('registro-requisitos@example.test'));
   assert.equal((await api('/usuarios/login', { method: 'POST', body: { nombre, password } })).status, 401);
   await verificar.getByRole('button', { name: 'Confirmar y crear cuenta' }).click();
@@ -1024,6 +1035,7 @@ test('El registro muestra y valida cada requisito de contraseña mientras se esc
   const nuevoCorreo = 'correo-verificado@example.test';
   await perfilEditor.locator('input[name=email]').fill(nuevoCorreo);
   await perfilEditor.getByRole('button', { name: 'Enviar código al nuevo correo' }).click();
+  await aceptarAviso(pagina, 'code-sent', 'Solicitud por correo recibida');
   await perfilEditor.locator('input[name=codigo]').fill(await leerCodigoRegistro(nuevoCorreo));
   await perfilEditor.locator('input[name=password_actual]').fill(password);
   await perfilEditor.getByRole('button', { name: 'Guardar', exact: true }).click();
@@ -1148,7 +1160,7 @@ test('Un segundo navegador muestra el bloqueo hasta que el primero cierra sesió
   await primero.getByRole('button', { name: 'Cerrar sesión' }).click();
   await primero.locator('#login').waitFor();
   const salida = await verificarAvisoCentrado(primero, 'logout', 'Sesión cerrada');
-  await salida.getByRole('button', { name: 'Cerrar mensaje' }).click();
+  await salida.getByRole('button', { name: 'Aceptar', exact: true }).click();
   await salida.waitFor({ state: 'hidden' });
   await entrar(segundo, id);
 });
@@ -1367,7 +1379,8 @@ test('Mi cuenta elimina sus lotes y conserva la confirmación con nombre exacto,
   await nombre.fill(nombreExacto);
   await dialogo.locator('#delete-method').selectOption('code');
   await dialogo.getByRole('button', { name: 'Enviar código al correo' }).click();
-  await dialogo.getByText('Enviamos el código al correo registrado.').waitFor();
+  const envio = await verificarAvisoCentrado(pagina, 'code-sent', /Enviamos el código al correo registrado/);
+  await envio.getByRole('button', { name: 'Aceptar', exact: true }).click();
   const correo = await esperar(() => correosEnviados.shift(), 'Falta el mensaje de confirmación.');
   const mime = Buffer.from(correo, 'base64url').toString('utf8');
   const codigo = /^([0-9]{6})\r?$/m.exec(mime);
@@ -1403,7 +1416,8 @@ test('Mi cuenta elimina sus lotes y conserva la confirmación con nombre exacto,
     await conexionReenvio.close();
   }
   await dialogo.getByRole('button', { name: 'Enviar código al correo' }).click();
-  await dialogo.getByText('Enviamos el código al correo registrado.').waitFor();
+  const reenvio = await verificarAvisoCentrado(pagina, 'code-sent', /Enviamos el código al correo registrado/);
+  await reenvio.getByRole('button', { name: 'Aceptar', exact: true }).click();
   const ultimoCorreo = await esperar(() => correosEnviados.shift(), 'Falta el código nuevo de eliminación.');
   const ultimoCodigo = /^([0-9]{6})\r?$/m.exec(Buffer.from(ultimoCorreo, 'base64url').toString('utf8'))?.[1];
   assert.ok(ultimoCodigo);
@@ -1483,7 +1497,7 @@ test('El servidor local carga el frontend MVC y permite usar planes, avisos, cat
   await borrarPatron.click();
   await confirmar.getByRole('button', { name: 'Eliminar patrón', exact: true }).click();
   const eliminacion = await verificarAvisoCentrado(pagina, 'deleted', 'Patrón predictivo eliminado exitosamente');
-  await eliminacion.getByRole('button', { name: 'Cerrar mensaje' }).click();
+  await eliminacion.getByRole('button', { name: 'Aceptar', exact: true }).click();
   await eliminacion.waitFor({ state: 'hidden' });
   await pagina.getByRole('heading', { name: 'Patrones sin uso' }).waitFor({ state: 'hidden' });
 
@@ -1502,6 +1516,7 @@ test('El servidor local carga el frontend MVC y permite usar planes, avisos, cat
   await editor.locator('select[name=categoria_nombre]').selectOption('Lácteos');
   await editor.getByRole('button', { name: 'Guardar', exact: true }).click();
   await pagina.getByRole('heading', { name: 'Queso de prueba', exact: true }).waitFor();
+  await aceptarAviso(pagina, 'created', 'Agregado correctamente');
   await pagina.getByLabel('Buscar en productos').fill('queso');
   await pagina.getByRole('button', { name: 'Buscar', exact: true }).click();
   await pagina.getByRole('heading', { name: 'Leche de prueba', exact: true }).waitFor({ state: 'hidden' });
@@ -1543,7 +1558,7 @@ test('El enlace de recuperación enviado por Gmail permite cambiar la contraseñ
   await pagina.locator('#forgot-form input[name=email]').fill(cuenta.email);
   await pagina.getByRole('button', { name: 'Enviar correo de recuperación', exact: true }).click();
   const aviso = 'Si el correo está registrado, recibirás un enlace y un código de recuperación.';
-  await pagina.getByText(aviso + ' Podrás solicitar otro en 2 min.', { exact: true }).waitFor();
+  await aceptarAviso(pagina, 'code-sent', aviso + ' Podrás solicitar otro en 2 min.');
   const desconocido = await api('/usuarios/recuperar-contrasena', {
     method: 'POST', body: { email: 'no-registrado@example.test' }
   });
@@ -2021,6 +2036,8 @@ test('La búsqueda del lote permite usar un producto nuevo y recordarlo después
   await form.locator('select[name=unidad_medida_nombre]').selectOption('Litro');
   await form.locator('input[name=cantidad]').fill('2');
   await form.locator('#save-lot').click();
+  const guardado = await verificarAvisoCentrado(pagina, 'created', 'Agregado correctamente');
+  await guardado.getByRole('button', { name: 'Aceptar', exact: true }).click();
   await pagina.getByText('Pargo de la lonja', { exact: true }).waitFor();
   await abrir.click();
   await form.locator('#productos-personales option[value="Pargo de la lonja"]').waitFor({ state: 'attached' });

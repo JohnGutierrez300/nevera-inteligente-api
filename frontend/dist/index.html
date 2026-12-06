@@ -282,10 +282,11 @@
       <button class="primary delete-confirm" value="confirm">Eliminar lote</button>
     </form>
   </dialog>
-  <dialog id="update-dialog" class="confirmation-dialog" aria-labelledby="update-title">
+  <dialog id="update-dialog" class="confirmation-dialog" aria-labelledby="update-title" aria-describedby="update-message">
     <form method="dialog">
       <span class="update-check" aria-hidden="true"></span>
       <h2 id="update-title">Actualizado correctamente</h2>
+      <p id="update-message" hidden></p>
       <div class="dialog-actions">
         <button class="primary" type="submit" autofocus>Aceptar</button>
       </div>

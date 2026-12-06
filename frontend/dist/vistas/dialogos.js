@@ -1,4 +1,4 @@
-import { action, bindCodeInput, bindPasswords, byId, detailList, errorMessage, formValues, group, maskPasswords, mensajeConEspera } from './componentes.js';
+import { action, bindCodeInput, bindPasswords, byId, closeConfirmation, detailList, errorMessage, formValues, group, maskPasswords, mensajeConEspera, showConfirmation } from './componentes.js';
 
 export function showLotError(target, error, onConflict, onReload = onConflict) {
   target.hidden = !error;
@@ -28,7 +28,6 @@ export function createDialogs() {
   const sendCode = byId('delete-send-code');
   const codeStatus = byId('delete-code-status');
   const deleteError = byId('delete-error');
-  const update = byId('update-dialog');
   const details = byId('detail-dialog');
   const editor = byId('editor-dialog');
   const form = byId('editor-form');
@@ -40,12 +39,6 @@ export function createDialogs() {
   let requestCode = null;
   let confirmationGeneration = 0;
   let deleting = false;
-  let feedbackTimer;
-
-  function closeFeedback() {
-    clearTimeout(feedbackTimer);
-    if (update.open) update.close();
-  }
 
   function showEditorError(message = '') {
     formError.hidden = !message;
@@ -77,7 +70,11 @@ export function createDialogs() {
     codeStatus.textContent = 'Enviando código…';
     try {
       const response = await requestCode();
-      if (generation === confirmationGeneration && confirmDialog.open) codeStatus.textContent = mensajeConEspera(response);
+      if (generation === confirmationGeneration && confirmDialog.open) {
+        codeStatus.textContent = '';
+        code.focus();
+        showConfirmation('code-sent', mensajeConEspera(response));
+      }
     } catch (error) {
       if (generation === confirmationGeneration && confirmDialog.open) codeStatus.textContent = errorMessage(error);
     } finally {
@@ -167,11 +164,6 @@ export function createDialogs() {
       pendingConfirmation = onConfirm;
       confirmDialog.showModal();
     },
-    showUpdated() {
-      clearTimeout(feedbackTimer);
-      update.showModal();
-      feedbackTimer = setTimeout(closeFeedback, 3000);
-    },
     get detailsOpen() { return details.open; },
     showDetails({ title, entries, buttons = [] }) {
       if (details.open) return;
@@ -220,7 +212,7 @@ export function createDialogs() {
     closeAll() {
       for (const dialog of [confirmDialog, details, editor]) if (dialog.open) dialog.close();
       pendingConfirmation = null;
-      closeFeedback();
+      closeConfirmation();
     }
   };
 }
