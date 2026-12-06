@@ -258,7 +258,7 @@ export function createDashboardController({
     return view.profile(account, {
       onEdit: () => {
         const editor = view.profileEditor(account, model.account.requestRegistrationCode);
-        edit(editor, async body => {
+        edit({ ...editor, security: true }, async body => {
           if (body.email.trim() !== account.email) {
             body.verificacion_id = editor.verificationId();
             if (!body.verificacion_id) throw new Error('Solicita un código para el nuevo correo.');
@@ -276,7 +276,7 @@ export function createDashboardController({
           }
         });
       },
-      onChangePassword: () => edit(view.passwordEditor(), async ({ confirmacion, ...body }) => {
+      onChangePassword: () => edit({ ...view.passwordEditor(), security: true }, async ({ confirmacion, ...body }) => {
         if (body.password !== confirmacion) throw new Error('Las contraseñas nuevas deben coincidir.');
         const response = await model.account.update(account._id, body);
         if (getProfile() === account) onProfileSaved(response.data, true);

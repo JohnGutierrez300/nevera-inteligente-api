@@ -721,7 +721,7 @@ button.notification-bell[data-unread], button.notification-bell[data-unread]:hov
   pointer-events: none;
 }
 
-body:has(#notice:not([hidden]), #update-dialog[open]) #notification-toast { visibility: hidden; }
+body:has(#update-dialog[open]) #notification-toast { visibility: hidden; }
 .view-retry { display: flex; justify-content: center; padding: 1.4rem 0; }
 .notification-toast button { pointer-events: auto; }
 .notification-toast strong { color: #634712; }
@@ -756,7 +756,7 @@ body:has(#notice:not([hidden]), #update-dialog[open]) #notification-toast { visi
 .results { overflow: auto; min-height: 8rem; container-type: inline-size; }
 .results > p { margin: 0; padding: 1.1rem 1.2rem; }
 .inventory-pagination { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: .65rem; margin-top: .9rem; }
-#notice, #lot-error, .form-error { overflow-wrap: anywhere; }
+#lot-error, .form-error { overflow-wrap: anywhere; }
 tbody tr { transition: background var(--transition); }
 tbody tr:hover { background: #ecf7ee; }
 
@@ -810,80 +810,6 @@ tr:last-child td { border-bottom: 0; }
 button:active:not(:disabled) {
   transform: translateY(0);
   filter: brightness(.95);
-}
-
-.center-notice {
-  --notice-accent: #176447;
-  --notice-tint: #e5f4ea;
-  z-index: 20;
-  display: grid;
-  justify-items: center;
-  gap: .85rem;
-  padding: 1.45rem 2.3rem;
-  border: 1px solid var(--notice-accent);
-  border-block-start-width: 4px;
-  border-radius: 1rem;
-  background: #fff;
-  box-shadow: 0 14px 50px #112d2663;
-  color: var(--ink);
-  text-align: center;
-  pointer-events: none;
-}
-
-.center-notice[data-type="deleted"] {
-  --notice-accent: #8a3341;
-  --notice-tint: #fae9ec;
-}
-
-.center-notice[data-type="security"],
-.center-notice[data-type="logout"],
-.center-notice[data-type="password-updated"],
-.center-notice[data-type="code-sent"] {
-  --notice-accent: #285782;
-  --notice-tint: #e6f1fd;
-}
-
-.center-notice[data-type="login-blocked"],
-.center-notice[data-type="security-error"],
-.center-notice[data-type="error"] {
-  --notice-accent: #982f34;
-  --notice-tint: #fae9e7;
-}
-
-.center-notice-icon {
-  display: grid;
-  place-items: center;
-  width: 2.7rem;
-  height: 2.7rem;
-  border-radius: 50%;
-  background: var(--notice-tint);
-  color: var(--notice-accent);
-  font-size: 1.4rem;
-  font-weight: 800;
-}
-
-.center-notice strong {
-  font-size: 1.17rem;
-  color: var(--notice-accent);
-}
-
-.center-notice p {
-  margin: .35rem 0 0;
-  line-height: 1.45;
-}
-
-.center-notice .center-notice-close {
-  position: absolute;
-  inset: .38rem .45rem auto auto;
-  width: 2rem;
-  min-height: 2rem;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  box-shadow: none;
-  color: var(--notice-accent);
-  font-size: 1.4rem;
-  pointer-events: auto;
 }
 
 #lot-error, .form-error {
@@ -1075,9 +1001,11 @@ dialog::backdrop { background: #0d271f9e; backdrop-filter: blur(5px); }
   border-radius: 50%;
   color: var(--green);
   background: #e4f4e7;
+  font-size: 1.5rem;
+  font-weight: 800;
 }
 
-.update-check::before {
+#update-dialog[data-icon="check"] .update-check::before {
   width: 1.2rem;
   height: .62rem;
   border: solid currentColor;
@@ -1095,7 +1023,10 @@ dialog::backdrop { background: #0d271f9e; backdrop-filter: blur(5px); }
   overflow-wrap: anywhere;
 }
 
-#update-dialog[data-type="deleted"] .update-check {
+.warning-icon,
+#update-dialog[data-type="login-blocked"] .update-check,
+#update-dialog[data-type="security-error"] .update-check,
+#update-dialog[data-type="error"] .update-check {
   border-color: #e3bbc4;
   color: #8a3341;
   background: #fae9ec;

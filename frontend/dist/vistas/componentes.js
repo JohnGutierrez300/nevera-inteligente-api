@@ -71,7 +71,6 @@ const noticeTypes = {
   'security-error': ['Aviso de seguridad', '!'],
   error: ['No se pudo completar', '!']
 };
-let noticeTimer;
 let confirmationTimer;
 
 export function closeConfirmation() {
@@ -80,44 +79,27 @@ export function closeConfirmation() {
   if (dialog.open) dialog.close();
 }
 
-export function showConfirmation(type, message = '') {
-  closeNotice();
+export function showConfirmation(type, message = '', requiresAcknowledgment = false) {
   clearTimeout(confirmationTimer);
   const dialog = byId('update-dialog');
   const detail = byId('update-message');
   dialog.dataset.type = type;
-  byId('update-title').textContent = noticeTypes[type][0];
+  const [title, icon] = noticeTypes[type];
+  dialog.dataset.icon = icon === '✓' ? 'check' : 'symbol';
+  byId('update-icon').textContent = icon === '✓' ? '' : icon;
+  byId('update-title').textContent = title;
   detail.textContent = message;
   detail.hidden = !message;
   if (!dialog.open) dialog.showModal();
-  confirmationTimer = setTimeout(closeConfirmation, 3000);
+  if (!requiresAcknowledgment) confirmationTimer = setTimeout(closeConfirmation, 3000);
 }
-
-function closeNotice() {
-  clearTimeout(noticeTimer);
-  byId('notice').hidden = true;
-}
-
-byId('notice-close').addEventListener('click', closeNotice);
 
 export function notice(value = '', isError = value instanceof Error, type = isError ? 'error' : 'success') {
-  closeNotice();
-  if (value && !isError) {
-    showConfirmation(type, value);
+  if (!value) {
+    closeConfirmation();
     return;
   }
-  closeConfirmation();
-  if (!value) return;
-  const status = byId('notice');
-  const [title, icon] = noticeTypes[type];
-  status.dataset.type = type;
-  byId('notice-icon').textContent = icon;
-  byId('notice-title').textContent = title;
-  status.hidden = false;
-  byId('notice-message').textContent = value instanceof Error ? errorMessage(value) : value;
-  noticeTimer = setTimeout(() => {
-    if (!status.contains(document.activeElement)) closeNotice();
-  }, 9000);
+  showConfirmation(type, value instanceof Error ? errorMessage(value) : value, isError || type === 'security');
 }
 
 export function securityNotice(value, type) {

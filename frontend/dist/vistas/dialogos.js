@@ -1,4 +1,4 @@
-import { action, bindCodeInput, bindPasswords, byId, closeConfirmation, detailList, errorMessage, formValues, group, maskPasswords, mensajeConEspera, showConfirmation } from './componentes.js';
+import { action, bindCodeInput, bindPasswords, byId, closeConfirmation, detailList, errorMessage, formValues, group, maskPasswords, mensajeConEspera, securityNotice, showConfirmation } from './componentes.js';
 
 export function showLotError(target, error, onConflict, onReload = onConflict) {
   target.hidden = !error;
@@ -27,7 +27,6 @@ export function createDialogs() {
   const accept = byId('delete-accept');
   const sendCode = byId('delete-send-code');
   const codeStatus = byId('delete-code-status');
-  const deleteError = byId('delete-error');
   const details = byId('detail-dialog');
   const editor = byId('editor-dialog');
   const form = byId('editor-form');
@@ -76,7 +75,10 @@ export function createDialogs() {
         showConfirmation('code-sent', mensajeConEspera(response));
       }
     } catch (error) {
-      if (generation === confirmationGeneration && confirmDialog.open) codeStatus.textContent = errorMessage(error);
+      if (generation === confirmationGeneration && confirmDialog.open) {
+        codeStatus.textContent = '';
+        securityNotice(error);
+      }
     } finally {
       if (generation === confirmationGeneration) sendCode.disabled = false;
     }
@@ -106,16 +108,12 @@ export function createDialogs() {
     };
     if (confirming && verification && confirm) {
       deleting = cancelDelete.disabled = true;
-      deleteError.hidden = true;
       updateConfirmButton();
       try {
         await confirm(verification);
         confirmDialog.close();
       } catch (error) {
-        if (confirmDialog.open) {
-          deleteError.textContent = errorMessage(error);
-          deleteError.hidden = false;
-        }
+        if (confirmDialog.open) securityNotice(error);
       } finally {
         deleting = cancelDelete.disabled = false;
         updateConfirmButton();
@@ -150,8 +148,6 @@ export function createDialogs() {
       nameField.hidden = requiredName === null;
       byId('delete-expected-name').textContent = requiredName ?? '';
       nameInput.value = '';
-      deleteError.hidden = true;
-      deleteError.textContent = '';
       confirmationGeneration++;
       proof.hidden = requiredName === null;
       method.value = 'password';
@@ -180,7 +176,7 @@ export function createDialogs() {
     },
     showDetailError(error, onConflict) { showLotError(byId('detail-error'), error, onConflict); },
     get editorOpen() { return editor.open; },
-    openEditor({ title, fields, validate }, onSubmit) {
+    openEditor({ title, fields, validate, security = false }, onSubmit) {
       if (editor.open) return;
       byId('editor-title').textContent = title;
       byId('editor-fields').replaceChildren(...fields);
@@ -200,7 +196,9 @@ export function createDialogs() {
         try {
           await onSubmit(formValues(form));
         } catch (error) {
-          if (editor.open) showEditorError(errorMessage(error));
+          if (!editor.open) return;
+          if (security) securityNotice(error);
+          else showEditorError(errorMessage(error));
         } finally {
           cancel.disabled = false;
           updateSubmit();

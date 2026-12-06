@@ -828,13 +828,11 @@ async function abrirNavegador(t) {
 }
 
 async function verificarAvisoCentrado(pagina, tipo, mensaje) {
-  const aviso = pagina.locator(`#notice[data-type="${tipo}"]:not([hidden]), #update-dialog[data-type="${tipo}"][open]`);
+  const aviso = pagina.locator(`#update-dialog[data-type="${tipo}"][open]`);
   await aviso.getByText(mensaje).waitFor();
   await verificarCentrado(aviso);
-  if (!['error', 'security-error', 'login-blocked'].includes(tipo)) {
-    assert.ok(await aviso.evaluate(elemento => elemento.matches(':modal')));
-    assert.ok(await aviso.getByRole('button', { name: 'Aceptar', exact: true }).isVisible());
-  }
+  assert.ok(await aviso.evaluate(elemento => elemento.matches(':modal')));
+  assert.ok(await aviso.getByRole('button', { name: 'Aceptar', exact: true }).isVisible());
   return aviso;
 }
 
@@ -898,7 +896,8 @@ test('El login muestra una espera temporal y el código por correo permite resta
 
   for (let intento = 1; intento <= 6; intento++) {
     assert.equal(await enviarClave(otraClave), intento === 6 ? 429 : 401);
-    if (intento === 1) await verificarAvisoCentrado(pagina, 'security-error', /Credenciales inválidas/i);
+    if (intento < 6) await aceptarAviso(pagina, 'security-error', /Credenciales inválidas/i);
+    else await aceptarAviso(pagina, 'login-blocked', 'Acceso temporalmente limitado');
   }
   await aviso.waitFor();
   assert.match(await tiempo.textContent(), /^\d+:[0-5]\d$/);
@@ -922,6 +921,7 @@ test('El login muestra una espera temporal y el código por correo permite resta
   await pagina.clock.fastForward(300_000);
   assert.ok(await aviso.isHidden());
   assert.equal(await enviarClave(clave), 429);
+  await aceptarAviso(pagina, 'login-blocked', 'Acceso temporalmente limitado');
   await aviso.waitFor();
 
   await pagina.locator('#forgot-toggle').click();
@@ -953,7 +953,7 @@ test('El login muestra una espera temporal y el código por correo permite resta
   await formulario.locator('input[name=confirmation]').fill(otraClave);
   const guardar = formulario.getByRole('button', { name: 'Guardar contraseña' });
   await guardar.click();
-  await pagina.getByText(/El código es incorrecto/).waitFor();
+  await aceptarAviso(pagina, 'security-error', /El código es incorrecto/);
   await codigoWeb.fill(codigo);
   await guardar.click();
   await aceptarAviso(pagina, 'password-updated', 'Contraseña actualizada. Ya puedes iniciar sesión.');
@@ -1401,7 +1401,7 @@ test('Mi cuenta elimina sus lotes y conserva la confirmación con nombre exacto,
   }
   await prepararGmail({ estado: 400 });
   await dialogo.getByRole('button', { name: 'Enviar código al correo' }).click();
-  await dialogo.getByText('No se pudo enviar el código. Inténtalo de nuevo.').waitFor();
+  await aceptarAviso(pagina, 'security-error', 'No se pudo enviar el código. Inténtalo de nuevo.');
   await dialogo.locator('#delete-code').evaluate((input, valor) => {
     const clipboardData = new DataTransfer();
     clipboardData.setData('text/plain', valor.slice(0, 3) + ' ' + valor.slice(3));
@@ -1423,7 +1423,7 @@ test('Mi cuenta elimina sus lotes y conserva la confirmación con nombre exacto,
   assert.ok(ultimoCodigo);
   assert.notEqual(ultimoCodigo, codigo[1]);
   await eliminar.click();
-  await dialogo.getByText(/El código es incorrecto/).waitFor();
+  await aceptarAviso(pagina, 'security-error', /El código es incorrecto/);
   await dialogo.locator('#delete-code').fill(ultimoCodigo);
   await eliminar.click();
   await pagina.locator('#login').waitFor();

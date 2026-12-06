@@ -246,6 +246,7 @@
     </form>
   </dialog>
   <dialog id="delete-dialog" class="confirmation-dialog" aria-labelledby="delete-title" aria-describedby="delete-description">
+    <span class="update-check warning-icon" aria-hidden="true">!</span>
     <h2 id="delete-title">¿Estás seguro de eliminar este lote?</h2>
     <p id="delete-description">Esta acción no se puede deshacer.</p>
     <label id="delete-name-field" hidden>
@@ -276,7 +277,6 @@
         Entiendo que eliminar mi cuenta es permanente y perderé el acceso a ella.
       </label>
     </div>
-    <p id="delete-error" class="form-error" role="alert" hidden></p>
     <form method="dialog" class="dialog-actions">
       <button class="secondary" value="cancel" autofocus>Cancelar</button>
       <button class="primary delete-confirm" value="confirm">Eliminar lote</button>
@@ -284,7 +284,7 @@
   </dialog>
   <dialog id="update-dialog" class="confirmation-dialog" aria-labelledby="update-title" aria-describedby="update-message">
     <form method="dialog">
-      <span class="update-check" aria-hidden="true"></span>
+      <span id="update-icon" class="update-check" aria-hidden="true"></span>
       <h2 id="update-title">Actualizado correctamente</h2>
       <p id="update-message" hidden></p>
       <div class="dialog-actions">
@@ -292,13 +292,5 @@
       </div>
     </form>
   </dialog>
-  <aside id="notice" class="center-notice centered-feedback" hidden>
-    <span id="notice-icon" class="center-notice-icon" aria-hidden="true"></span>
-    <div role="status" aria-live="polite" aria-atomic="true">
-      <strong id="notice-title"></strong>
-      <p id="notice-message"></p>
-    </div>
-    <button id="notice-close" type="button" class="center-notice-close" aria-label="Cerrar mensaje">×</button>
-  </aside>
 </body>
 </html>

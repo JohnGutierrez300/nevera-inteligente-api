@@ -1,4 +1,4 @@
-import { action, detailList, element, formatDate, group, lotStates, mensajeConEspera, passwordField, showConfirmation } from './componentes.js';
+import { action, detailList, element, formatDate, group, lotStates, mensajeConEspera, passwordField, securityNotice, showConfirmation } from './componentes.js';
 import { createPasswordChecklist } from './requisitos-clave.js';
 
 export const catalogs = {
@@ -391,8 +391,6 @@ function profileEditor(account, requestCode) {
   const code = labelInput('Código del nuevo correo', 'codigo', {
     inputMode: 'numeric', autocomplete: 'one-time-code', maxLength: 6, pattern: '[0-9]{6}'
   });
-  const status = element('p', '', 'muted');
-  status.setAttribute('role', 'status');
   let verification;
   const send = action('Enviar código al nuevo correo', async () => {
     if (!email.input.reportValidity() || email.input.value.trim() === account.email) return;
@@ -400,22 +398,21 @@ function profileEditor(account, requestCode) {
     send.disabled = true;
     try {
       const result = await requestCode(destination);
-      if (email.input.value.trim() !== destination) return;
+      if (!send.closest('dialog[open]') || email.input.value.trim() !== destination) return;
       verification = result.data.verificacion_id;
-      status.textContent = '';
       code.input.focus();
       showConfirmation('code-sent', mensajeConEspera(result));
     } catch (error) {
-      status.textContent = error.message;
+      if (send.closest('dialog[open]') && email.input.value.trim() === destination) securityNotice(error);
     } finally {
       send.disabled = false;
     }
   });
-  const verificationFields = group('email-verification', password.wrapper, send, status, code.wrapper);
+  const verificationFields = group('email-verification', password.wrapper, send, code.wrapper);
   function updateEmail() {
     const changed = email.input.value.trim() !== account.email;
     verification = undefined;
-    status.textContent = code.input.value = '';
+    code.input.value = '';
     verificationFields.hidden = !changed;
     code.input.required = password.input.required = changed;
   }
