@@ -108,9 +108,9 @@ function patternSummary(pattern) {
   return values.join(' · ') || 'Patrón sin datos registrados';
 }
 
-function planEditor({ plan, suggestion, ingredients, personalNames, patterns }) {
+function planEditor({ plan, suggestion, ingredients, personalNames, estimate }) {
   const name = labelInput('Nombre del plan', 'nombre_receta', {
-    required: true, value: plan?.nombre_receta ?? suggestion?.nombre_receta ?? ''
+    required: true, maxLength: 120, value: plan?.nombre_receta ?? suggestion?.nombre_receta ?? ''
   });
   const personalValue = '__nombre_personal__';
   const selectedPersonal = plan?.ingrediente_personal ?? suggestion?.ingrediente_personal;
@@ -133,29 +133,58 @@ function planEditor({ plan, suggestion, ingredients, personalNames, patterns }) 
   }
   ingredient.select.addEventListener('change', togglePersonal);
   togglePersonal();
-  const pattern = labelSelect('Patrón de compra', 'patron_predictivo_id', [
-    ['', 'Selecciona un patrón'],
-    ...patterns.map((item, index) => [item._id, 'Patrón ' + (index + 1) + ' · ' + patternSummary(item)])
-  ], plan?.patron_predictivo_id ?? '');
-  const create = labelInput('Crear un patrón para este plan', 'crear_patron', {
-    type: 'checkbox', checked: !patterns.length, disabled: !patterns.length
-  });
-  create.wrapper.className = 'check-field';
-  const frequency = labelInput('Frecuencia de compra en días', 'frecuencia_compra_dias', { type: 'number', min: 1, step: 1 });
-  const risk = labelInput('Probabilidad de desperdicio (%)', 'probabilidad_desperdicio', { type: 'number', min: 0, max: 100, step: 'any' });
-  const newPattern = group('form-row', frequency.wrapper, risk.wrapper);
-  function togglePattern() {
-    const creating = create.input.checked;
-    newPattern.hidden = !creating;
-    frequency.input.disabled = risk.input.disabled = !creating;
-    pattern.wrapper.hidden = pattern.select.disabled = creating;
-    pattern.select.required = !creating;
+  const status = element('p', '', 'muted');
+  status.setAttribute('role', 'status');
+  const metrics = detailList([
+    ['Frecuencia de compra', '—'],
+    ['Probabilidad de desperdicio', '—']
+  ]);
+  const [frequency, risk] = metrics.querySelectorAll('dd');
+  const automatic = group('plan-estimate', metrics, status);
+  let timer;
+  let request;
+
+  function refreshEstimate() {
+    clearTimeout(timer);
+    request?.abort();
+    frequency.textContent = risk.textContent = '—';
+    const selected = ingredient.select.value;
+    const value = personal.input.value.trim();
+    if (!selected || (selected === personalValue && !value)) {
+      status.textContent = 'Elige un ingrediente para calcular los valores con tu historial.';
+      return;
+    }
+    status.textContent = 'Calculando con tu historial…';
+    const controller = new AbortController();
+    request = controller;
+    const filtro = selected === personalValue ? { ingrediente_personal: value } : { ingrediente_nombre: selected };
+    timer = setTimeout(async () => {
+      if (controller.signal.aborted || !automatic.isConnected) return;
+      try {
+        const datos = await estimate(filtro, { signal: controller.signal });
+        if (controller.signal.aborted || !automatic.isConnected) return;
+        const dias = datos.frecuencia_compra_dias;
+        const probabilidad = datos.probabilidad_desperdicio;
+        frequency.textContent = dias === null ? 'Por calcular' : dias === 1 ? 'Cada día' : 'Cada ' + dias + ' días';
+        risk.textContent = probabilidad === null ? 'Por calcular' : percent.format(probabilidad);
+        const faltantes = [];
+        if (dias === null) faltantes.push('Registra compras en al menos dos días distintos para calcular la frecuencia.');
+        if (probabilidad === null) faltantes.push('Marca al menos tres lotes como consumidos o desperdiciados para estimar el desperdicio.');
+        status.textContent = faltantes.join(' ') || 'Estimación basada en el historial de este ingrediente.';
+      } catch {
+        if (!controller.signal.aborted && automatic.isConnected) {
+          status.textContent = 'No se pudo mostrar la estimación. Se volverá a calcular al guardar.';
+        }
+      }
+    }, 250);
   }
-  togglePattern();
-  create.input.addEventListener('change', togglePattern);
+  ingredient.select.addEventListener('change', refreshEstimate);
+  personal.input.addEventListener('input', refreshEstimate);
+  refreshEstimate();
+
   return {
     title: plan ? 'Editar plan de comida' : 'Nuevo plan de comida',
-    fields: [name.wrapper, ingredient.wrapper, personal.wrapper, pattern.wrapper, create.wrapper, newPattern]
+    fields: [name.wrapper, ingredient.wrapper, personal.wrapper, automatic]
   };
 }
 

@@ -356,14 +356,17 @@ const HistorialInventario = mongoose.model('HistorialInventario', new mongoose.S
   snapshot_datos: { type: Object, default: null },
   accion: { type: String, enum: ['CREADO', 'ACTUALIZADO', 'ELIMINADO'], required: true },
   detalles: { type: String, required: true },
+  entrada: Boolean,
   fecha: { type: Date, default: Date.now }
 }, { collection: 'historial_inventario', versionKey: false }));
 HistorialInventario.schema.index({ 'snapshot_datos.user_nombre': 1, fecha: -1 });
+HistorialInventario.schema.index({ 'snapshot_datos.user_nombre': 1, 'snapshot_datos.ingrediente_nombre': 1, fecha: -1, _id: -1 });
+HistorialInventario.schema.index({ 'snapshot_datos.user_nombre': 1, 'snapshot_datos.ingrediente_personal': 1, fecha: -1, _id: -1 });
 
 const PatronPredictivo = mongoose.model('PatronPredictivo', new mongoose.Schema({
   _id: { type: String, required: true },
   user_nombre: { type: String, ref: 'Usuario', required: true },
-  frecuencia_compra_dias: { type: Number, min: 1, validate: Number.isInteger },
+  frecuencia_compra_dias: { type: Number, min: 1, max: 3650, validate: Number.isSafeInteger },
   probabilidad_desperdicio: { type: Number, min: 0, max: 1 }
 }, { collection: 'patrones_predictivos', _id: false, versionKey: false }));
 
@@ -1641,9 +1644,9 @@ async function consultarLista(Modelo, query, campos, base = {}) {
   };
 }
 
-function registrarHistorial(item, accion, detalles) {
+function registrarHistorial(item, accion, detalles, entrada) {
   return HistorialInventario.create({
-    inventario_id: item._id, snapshot_datos: presentarLote(item.toObject()), accion, detalles
+    inventario_id: item._id, snapshot_datos: presentarLote(item.toObject()), accion, detalles, entrada
   });
 }
 
@@ -1717,14 +1720,14 @@ mutacion('post', '/api/inventario', async req => {
     await itemInventario.save();
 
     await registrarHistorial(itemInventario, 'ACTUALIZADO',
-      `Se sumaron ${entrada.cantidad} unidades al lote de la nevera ${nevera_id}`);
+      `Se sumaron ${entrada.cantidad} unidades al lote de la nevera ${nevera_id}`, entrada.cantidad > 0);
     await revisarVencimientoGuardado(itemInventario);
 
     return responseFormat(true, 'El producto ya existía en la nevera; se actualizó la cantidad acumulada.', presentarLote(itemInventario.toObject()));
   }
 
   const nuevoItem = await entrada.save();
-  await registrarHistorial(nuevoItem, 'CREADO', `Se agregó el alimento a la nevera ${nevera_id}`);
+  await registrarHistorial(nuevoItem, 'CREADO', `Se agregó el alimento a la nevera ${nevera_id}`, entrada.cantidad > 0);
   await revisarVencimientoGuardado(nuevoItem);
 
   return responseFormat(true, 'Alimento agregado al inventario', presentarLote(nuevoItem.toObject()));
@@ -1935,7 +1938,8 @@ mutacion('post', '/api/patrones_predictivos', async req => {
   const { _id, user_nombre, frecuencia_compra_dias, probabilidad_desperdicio } = cuerpoConCampos(req.body, ['_id']);
   exigirPropietario(req.usuarioId, user_nombre);
   await validarReferencias(PatronPredictivo, { user_nombre: req.usuarioId });
-  const nuevoPatron = new PatronPredictivo({ _id, user_nombre: req.usuarioId, frecuencia_compra_dias, probabilidad_desperdicio });
+  const metricas = validarMetricasPatron({ frecuencia_compra_dias, probabilidad_desperdicio });
+  const nuevoPatron = new PatronPredictivo({ _id, user_nombre: req.usuarioId, ...metricas });
   await nuevoPatron.save();
   return responseFormat(true, 'Patrón predictivo creado exitosamente', nuevoPatron);
 });
@@ -2000,9 +2004,79 @@ mutacion('delete', '/api/ingredientes/:id', async req => {
   return responseFormat(true, 'Ingrediente eliminado exitosamente', ingredienteEliminado);
 });
 
+const DIA_MS = 86_400_000;
+const ZONA_COLOMBIA_MS = 5 * 3_600_000;
+
+function validarMetricasPatron({ frecuencia_compra_dias: frecuencia, probabilidad_desperdicio: riesgo }) {
+  if (frecuencia != null && (!Number.isSafeInteger(frecuencia) || frecuencia < 1 || frecuencia > 3650)) {
+    throw new ApiError(400, 'La frecuencia debe ser un entero entre 1 y 3650 días.');
+  }
+  if (riesgo != null && (!Number.isFinite(riesgo) || riesgo < 0 || riesgo > 1)) {
+    throw new ApiError(400, 'La probabilidad debe ser un número entre 0 y 1.');
+  }
+  return { frecuencia_compra_dias: frecuencia ?? undefined, probabilidad_desperdicio: riesgo ?? undefined };
+}
+
+async function estimarPatron(usuarioId, ingrediente, personal) {
+  const campo = personal ? 'snapshot_datos.ingrediente_personal' : 'snapshot_datos.ingrediente_nombre';
+  const historial = await HistorialInventario.find({
+    'snapshot_datos.user_nombre': usuarioId,
+    [campo]: personal ?? ingrediente,
+    fecha: { $gte: new Date(Date.now() - 365 * DIA_MS) }
+  }).sort({ fecha: -1, _id: -1 }).limit(1000).maxTimeMS(3500)
+    .select('fecha accion entrada inventario_id snapshot_datos.estado snapshot_datos.cantidad').lean();
+
+  const diasCompra = new Set();
+  const estadosFinales = new Map();
+  for (const registro of historial) {
+    const { estado, cantidad } = registro.snapshot_datos ?? {};
+    if (registro.entrada === true || (registro.entrada === undefined && registro.accion === 'CREADO' && cantidad > 0)) {
+      diasCompra.add(Math.floor((registro.fecha.getTime() - ZONA_COLOMBIA_MS) / DIA_MS));
+    }
+    if (registro.inventario_id) {
+      const id = String(registro.inventario_id);
+      if (!estadosFinales.has(id)) estadosFinales.set(id, estado);
+    }
+  }
+
+  const dias = [...diasCompra].sort((a, b) => a - b);
+  const intervalos = dias.slice(1).map((dia, index) => dia - dias[index]).sort((a, b) => a - b);
+  const mitad = Math.floor(intervalos.length / 2);
+  const frecuencia = intervalos.length
+    ? Math.round((intervalos[mitad] + intervalos[Math.floor((intervalos.length - 1) / 2)]) / 2)
+    : null;
+  const finalizados = [...estadosFinales.values()].filter(estado => estado === 'CONSUMIDO' || estado === 'DESPERDICIADO');
+  const desperdiciados = finalizados.filter(estado => estado === 'DESPERDICIADO').length;
+  return {
+    frecuencia_compra_dias: frecuencia,
+    probabilidad_desperdicio: finalizados.length >= 3 ? desperdiciados / finalizados.length : null,
+    dias_con_entradas: dias.length,
+    lotes_finalizados: finalizados.length,
+    lotes_desperdiciados: desperdiciados
+  };
+}
+
+app.get('/api/meal_preps/estimacion', async (req, res) => {
+  const ingrediente = req.query.ingrediente_nombre;
+  const personal = nombrePersonal(req.query.ingrediente_personal);
+  if ((ingrediente !== undefined && (typeof ingrediente !== 'string' || !ingrediente.trim() || ingrediente.length > 100)) ||
+      Boolean(ingrediente) === Boolean(personal)) {
+    throw new ApiError(400, 'Selecciona un ingrediente para calcular el patrón.');
+  }
+  await validarReferencias(MealPrep, { ingrediente_nombre: ingrediente });
+  const estimacion = await estimarPatron(req.usuarioId, ingrediente, personal);
+  res.json(responseFormat(true, 'Estimación obtenida', estimacion));
+});
+
 // 10. Meal Preps
 async function datosPlan(body, usuarioId, anterior) {
-  const { patron, patron_predictivo_id, ingrediente_nombre, nombre_receta } = body ?? {};
+  const { patron, patron_predictivo_id, ingrediente_nombre, nombre_receta, patron_automatico } = body ?? {};
+  if (patron_automatico !== undefined && typeof patron_automatico !== 'boolean') {
+    throw new ApiError(400, 'Indica si el patrón debe calcularse automáticamente.');
+  }
+  if (patron_automatico && (patron !== undefined || patron_predictivo_id !== undefined)) {
+    throw new ApiError(400, 'El cálculo automático usa los datos del ingrediente seleccionado.');
+  }
   const nombre = nombre_receta ?? anterior?.nombre_receta;
   const cambiaIngrediente = Object.hasOwn(body ?? {}, 'ingrediente_nombre') || Object.hasOwn(body ?? {}, 'ingrediente_personal');
   const ingrediente = cambiaIngrediente ? ingrediente_nombre || null : anterior?.ingrediente_nombre ?? null;
@@ -2010,19 +2084,32 @@ async function datosPlan(body, usuarioId, anterior) {
   if (typeof nombre !== 'string' || !nombre.trim() || Boolean(ingrediente) === Boolean(personal)) {
     throw new ApiError(400, 'Ingresa el nombre del plan y elige un ingrediente.');
   }
+  if (nombre_receta !== undefined && nombre.trim().length > 120) {
+    throw new ApiError(400, 'El nombre del plan admite hasta 120 caracteres.');
+  }
   await validarReferencias(MealPrep, { ingrediente_nombre: ingrediente });
 
   let patronId = patron_predictivo_id ?? anterior?.patron_predictivo_id;
-  if (patron !== undefined) {
+  if (patron_automatico) {
+    const metricas = validarMetricasPatron(await estimarPatron(usuarioId, ingrediente, personal));
+    if (patronId) {
+      const patronActual = await PatronPredictivo.findOne({ _id: patronId, user_nombre: usuarioId });
+      if (!patronActual) throw new ApiError(200, MSG_NO_ENCONTRADO);
+      patronActual.set(metricas);
+      await patronActual.save();
+    } else {
+      const nuevo = await PatronPredictivo.create({ _id: `PATRON-${randomUUID()}`, user_nombre: usuarioId, ...metricas });
+      patronId = nuevo._id;
+    }
+  } else if (patron !== undefined) {
     if (!patron || typeof patron !== 'object' || Array.isArray(patron) || patron_predictivo_id != null) {
       throw new ApiError(400, 'Elige un patrón existente o ingresa un patrón nuevo.');
     }
-    const { frecuencia_compra_dias, probabilidad_desperdicio } = patron;
+    const metricas = validarMetricasPatron(patron);
     const nuevo = await PatronPredictivo.create({
       _id: `PATRON-${randomUUID()}`,
       user_nombre: usuarioId,
-      frecuencia_compra_dias,
-      probabilidad_desperdicio
+      ...metricas
     });
     patronId = nuevo._id;
   } else {

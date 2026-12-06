@@ -1334,6 +1334,28 @@ paths:
         "401":
           $ref: '#/components/responses/Unauthorized'
 
+  /api/meal_preps/estimacion:
+    get:
+      security:
+        - bearerAuth: []
+      tags: [Planes de Comida (Meal Preps)]
+      summary: Calcular la frecuencia y el desperdicio de un ingrediente de la cuenta
+      description: Envía un solo ingrediente. Los valores sin historial suficiente se devuelven como null.
+      parameters:
+        - name: ingrediente_nombre
+          in: query
+          schema: { type: string, maxLength: 100 }
+        - name: ingrediente_personal
+          in: query
+          schema: { type: string, maxLength: 100 }
+      responses:
+        "200":
+          $ref: '#/components/responses/OkWithLookup'
+        "400":
+          $ref: '#/components/responses/BadRequest'
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+
   /api/meal_preps/sugerencias:
     get:
       security:
@@ -2099,10 +2121,16 @@ components:
           oneOf:
             - required: [patron_predictivo_id]
             - required: [patron]
+            - required: [patron_automatico]
+              properties:
+                patron_automatico: { type: boolean, enum: [true] }
 
     MealPrepUpdate:
       type: object
       properties:
+        patron_automatico:
+          type: boolean
+          description: Calcula las métricas desde el historial de la cuenta. Envíalo en lugar de patron o patron_predictivo_id.
         ingrediente_personal:
           type: string
           maxLength: 100

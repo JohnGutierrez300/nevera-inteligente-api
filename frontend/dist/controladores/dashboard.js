@@ -77,17 +77,20 @@ export function createDashboardController({
     return summary.node;
   }
 
-  async function editPlan(plan, suggestion, patterns, used) {
+  async function editPlan(plan, suggestion) {
     const generation = getGeneration();
     try {
       const [ingredients, personalNames] = await Promise.all([
         model.catalog.list('ingredientes'), model.inventory.personalNames().catch(() => null)
       ]);
       if (generation !== getGeneration()) return;
-      const available = patterns.filter(pattern => !used.has(pattern._id) || pattern._id === plan?.patron_predictivo_id);
-      edit(view.planEditor({ plan, suggestion, ingredients, personalNames, patterns: available }), async fields => {
-        const createPattern = !available.length || Boolean(fields.crear_patron);
-        const response = await model.plans.save(plan?._id, fields, createPattern);
+      edit(view.planEditor({ plan, suggestion, ingredients, personalNames, estimate: model.plans.estimate }), async fields => {
+        const personal = fields.ingrediente_nombre === '__nombre_personal__';
+        const response = await model.plans.save(plan?._id, {
+          nombre_receta: fields.nombre_receta,
+          ingrediente_nombre: personal ? null : fields.ingrediente_nombre,
+          ingrediente_personal: personal ? fields.ingrediente_personal : null
+        });
         return response.message;
       });
     } catch (error) {
@@ -138,7 +141,7 @@ export function createDashboardController({
     return view.plans(result.data, suggestions, {
       ...pageActions(plansPage), pagination: result.paginacion, filters: { ...plansPage },
       unusedPatterns: patterns.filter(pattern => !used.has(pattern._id)),
-      onEdit: (plan, suggestion) => editPlan(plan, suggestion, patterns, used),
+      onEdit: editPlan,
       onDetail: id => planDetail(id, patterns),
       onDelete: plan => remove('¿Eliminar este plan?', 'Se eliminará el plan ' + plan.nombre_receta + '.',
         'Eliminar plan', () => model.plans.remove(plan._id)),

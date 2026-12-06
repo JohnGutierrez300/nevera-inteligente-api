@@ -1399,6 +1399,19 @@ test('Mi cuenta elimina sus lotes y conserva la confirmación con nombre exacto,
 test('El servidor local carga el frontend MVC y permite usar planes, avisos, catálogo e historial', { timeout: 45_000 }, async t => {
   const sesionAdminLocal = await sesion(idAdminLocal);
   await agregar({ nevera_id: 'FRONTEND-MVC', ingrediente_nombre: 'Leche' }, sesionAdminLocal);
+  const clientePatron = await new MongoClient(mongoUri).connect();
+  try {
+    const dias = [14, 7, 7, 7];
+    await clientePatron.db().collection('historial_inventario').insertMany(dias.map((diasAtras, i) => ({
+      inventario_id: new ObjectId(), accion: 'CREADO', fecha: new Date(Date.now() - diasAtras * 86_400_000),
+      snapshot_datos: {
+        user_nombre: idAdminLocal, ingrediente_nombre: 'Leche', cantidad: 1,
+        estado: i === 0 ? 'DESPERDICIADO' : 'CONSUMIDO'
+      }
+    })));
+  } finally {
+    await clientePatron.close();
+  }
   const aviso = await correcto('/notificaciones', {
     ...sesionAdminLocal, method: 'POST', body: { mensaje: 'Queda leche para el desayuno', tipo: 'STOCK_BAJO' }
   });
@@ -1425,8 +1438,8 @@ test('El servidor local carga el frontend MVC y permite usar planes, avisos, cat
   await pagina.getByRole('button', { name: 'Nuevo plan', exact: true }).click();
   await editor.getByLabel('Nombre del plan').fill('Desayuno de prueba');
   await editor.locator('select[name=ingrediente_nombre]').selectOption('Leche');
-  await editor.getByLabel('Frecuencia de compra en días').fill('7');
-  await editor.getByLabel('Probabilidad de desperdicio (%)').fill('25');
+  await editor.getByText('Cada 7 días', { exact: true }).waitFor();
+  await editor.getByText(/25\s?%/).waitFor();
   await editor.getByRole('button', { name: 'Guardar', exact: true }).click();
   const plan = pagina.locator('.feature-row').filter({ hasText: 'Desayuno de prueba' }).first();
   await plan.getByRole('button', { name: 'Ver plan', exact: true }).click();
@@ -1950,9 +1963,19 @@ test('Un alimento personalizado se guarda con su nombre y solo aparece para su p
   assert.ok(!(await correcto('/inventario/nombres-personales', admin)).productos.includes(lote.producto_personal));
   const plan = await correcto('/meal_preps', {
     ...usuario, method: 'POST', body: {
-      nombre_receta: 'Pargo al horno', ingrediente_personal: lote.ingrediente_personal, patron: {}
+      nombre_receta: 'Pargo al horno', ingrediente_personal: lote.ingrediente_personal, patron_automatico: true
     }
   });
+  const consulta = '/meal_preps/estimacion?' + new URLSearchParams({ ingrediente_personal: lote.ingrediente_personal });
+  const estimacion = await correcto(consulta, usuario);
+  assert.equal(estimacion.dias_con_entradas, 1);
+  assert.equal(estimacion.frecuencia_compra_dias, null);
+  assert.equal(estimacion.probabilidad_desperdicio, null);
+  assert.equal((await correcto(consulta, admin)).dias_con_entradas, 0);
+  const manipulado = await api('/meal_preps/' + plan._id, {
+    ...usuario, method: 'PUT', body: { patron_automatico: true, patron: { probabilidad_desperdicio: 0 } }
+  });
+  assert.equal(manipulado.status, 400);
   const sugerencias = await correcto('/meal_preps/sugerencias', usuario);
   assert.ok(sugerencias.some(sugerencia => sugerencia.plan_id === plan._id && sugerencia.inventario_id === lote._id));
 });

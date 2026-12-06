@@ -44,23 +44,6 @@ function lotPayload(fields) {
   return payload;
 }
 
-function planPayload(fields, createPattern) {
-  const { nombre_receta, ingrediente_nombre, patron_predictivo_id, frecuencia_compra_dias, probabilidad_desperdicio } = fields;
-  const payload = {
-    nombre_receta: nombre_receta.trim(),
-    ingrediente_nombre: ingrediente_nombre === '__nombre_personal__' ? null : ingrediente_nombre,
-    ingrediente_personal: fields.ingrediente_personal ?? null
-  };
-  if (createPattern) {
-    payload.patron = {};
-    if (frecuencia_compra_dias !== '') payload.patron.frecuencia_compra_dias = Number(frecuencia_compra_dias);
-    if (probabilidad_desperdicio !== '') payload.patron.probabilidad_desperdicio = Number(probabilidad_desperdicio) / 100;
-  } else {
-    payload.patron_predictivo_id = patron_predictivo_id;
-  }
-  return payload;
-}
-
 function catalogPayload(kind, { nombre, ...details }) {
   const value = nombre.trim();
   if (!value) throw new Error('Ingresa un nombre.');
@@ -140,7 +123,12 @@ export function createModel(request) {
       get: id => read(byId('/meal_preps', id)),
       suggestions: () => read('/meal_preps/sugerencias'),
       patterns: () => readPages('/patrones_predictivos'),
-      save: (id, fields, createPattern) => save('/meal_preps', id, planPayload(fields, createPattern)),
+      estimate: async (ingrediente, options) => (await request(
+        '/meal_preps/estimacion?' + new URLSearchParams(ingrediente), 'GET', undefined, options
+      )).data,
+      save: (id, { nombre_receta, ...ingrediente }) => save('/meal_preps', id, {
+        nombre_receta: nombre_receta.trim(), ...ingrediente, patron_automatico: true
+      }),
       remove: id => remove('/meal_preps', id),
       removePattern: id => remove('/patrones_predictivos', id)
     },
