@@ -2,12 +2,12 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { test } = require('node:test');
-const YAML = require('yamljs');
+const { parse: parseYaml } = require('yaml');
 
 test('Swagger documenta las operaciones de Express y sus respuestas nuevas', () => {
   const backend = path.resolve(__dirname, '..', 'backend');
   const servidor = fs.readFileSync(path.join(backend, 'server.js'), 'utf8');
-  const swagger = YAML.load(path.join(backend, 'swagger', 'swagger.yaml'));
+  const swagger = parseYaml(fs.readFileSync(path.join(backend, 'swagger', 'swagger.yaml'), 'utf8'));
   const rutas = /(?:app\.(get|post|put|patch|delete)\(|mutacion\('(get|post|put|patch|delete)',\s*)'(\/api\/[^']+)'/g;
   const implementadas = Array.from(servidor.matchAll(rutas), ([, directo, transaccion, ruta]) =>
     (directo ?? transaccion) + ' ' + ruta.replace(/:(\w+)/g, '{$1}'));
@@ -33,7 +33,7 @@ test('Las consultas de productos se comparten y se invalidan después de elimina
   let respuesta = Promise.resolve([producto]);
   const catalogo = createModel(async (ruta, metodo = 'GET') => {
     if (metodo === 'DELETE') return { success: true };
-    assert.equal(ruta, '/productos');
+    assert.equal(ruta, '/productos?limite=100');
     lecturas++;
     return { data: await respuesta };
   }).catalog;
@@ -54,4 +54,26 @@ test('Las consultas de productos se comparten y se invalidan después de elimina
   await consultaAnterior;
   assert.deepEqual(await catalogo.productsForDisplay(), []);
   assert.equal(lecturas, 3);
+});
+
+test('El selector consulta el catálogo en páginas de hasta 100 productos', async () => {
+  const { createModel } = require('../frontend/dist/modelos/nevera.js');
+  const rutas = [];
+  const productos = Array.from({ length: 253 }, (_, indice) => ({ _id: String(indice) }));
+  const modelo = createModel(async ruta => {
+    rutas.push(ruta);
+    const query = new URL(ruta, 'https://nevera.test').searchParams;
+    const pagina = Number(query.get('pagina') ?? 1);
+    const limite = Number(query.get('limite'));
+    return {
+      data: productos.slice((pagina - 1) * limite, pagina * limite),
+      paginacion: { pagina, limite, hay_siguiente: pagina * limite < productos.length }
+    };
+  });
+  assert.deepEqual(await modelo.catalog.productsForDisplay(), productos);
+  assert.deepEqual(rutas, [
+    '/productos?limite=100',
+    '/productos?pagina=2&limite=100',
+    '/productos?pagina=3&limite=100'
+  ]);
 });

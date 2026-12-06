@@ -54,7 +54,7 @@ function catalogPayload(kind, { nombre, ...details }) {
 export function createModel(request) {
   const read = async path => (await request(path)).data;
   async function readPages(path) {
-    const first = await request(path);
+    const first = await request(path + '?' + new URLSearchParams({ limite: 100 }));
     if (!first.paginacion?.hay_siguiente) return first.data;
     const items = [...first.data];
     let page = first;

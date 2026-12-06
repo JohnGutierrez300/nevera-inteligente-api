@@ -244,7 +244,7 @@ paths:
       tags: [Usuarios]
       operationId: createUser
       summary: Crear un nuevo usuario (Valida unicidad, ID numérico y contraseña segura)
-      description: La creación exige el código enviado al mismo correo y el identificador devuelto por POST /api/usuarios/solicitar-registro. Si omites el ID, la API asigna uno automáticamente. Los IDs de administrador se reservan para cuentas configuradas. Si el ID enviado pertenece a una cuenta eliminada o quedó en su historial, devuelve HTTP 200 con `success: false`.
+      description: 'La creación exige el código enviado al mismo correo y el identificador devuelto por POST /api/usuarios/solicitar-registro. Si omites el ID, la API asigna uno automáticamente. Los IDs de administrador se reservan para cuentas configuradas. Si el ID enviado pertenece a una cuenta eliminada o quedó en su historial, devuelve HTTP 200 con `success: false`.'
       requestBody:
         required: true
         content:
@@ -1632,7 +1632,7 @@ components:
       name: id
       in: path
       required: true
-      description: ID numérico del usuario (colección `usuarios`). Se busca en tiempo real; si no existe devuelve HTTP 200 con `success: false`.
+      description: 'ID numérico del usuario (colección `usuarios`). Se busca en tiempo real; si no existe devuelve HTTP 200 con `success: false`.'
       schema:
         type: string
         pattern: '^\d+$'
@@ -1697,7 +1697,7 @@ components:
       name: itemId
       in: path
       required: true
-      description: ObjectId de MongoDB del alimento (24 caracteres hexadecimales, colección `inventario`). Un formato inválido también devuelve HTTP 200 con `success: false`.
+      description: 'ObjectId de MongoDB del alimento (24 caracteres hexadecimales, colección `inventario`). Un formato inválido también devuelve HTTP 200 con `success: false`.'
       schema:
         $ref: '#/components/schemas/ObjectId'
     HistorialIdPath:
@@ -1743,7 +1743,7 @@ components:
           schema:
             $ref: '#/components/schemas/ApiResponse'
     OkWithLookup:
-      description: Si el ID solicitado o referenciado no existe, devuelve `success: false` con el detalle del ID.
+      description: 'Si el ID solicitado o referenciado no existe, devuelve `success: false` con el detalle del ID.'
       content:
         application/json:
           schema:
@@ -2039,7 +2039,7 @@ components:
     InventarioUpdate:
       type: object
       minProperties: 1
-      description: Envía al menos un campo editable. Los IDs foráneos enviados se validan en tiempo real (HTTP 200 con `success: false` si no existen).
+      description: 'Envía al menos un campo editable. Los IDs foráneos enviados se validan en tiempo real (HTTP 200 con `success: false` si no existen).'
       properties:
         version:
           type: integer

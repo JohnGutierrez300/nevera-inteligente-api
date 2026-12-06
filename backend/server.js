@@ -1,9 +1,10 @@
 const path = require('path');
+const { readFileSync } = require('node:fs');
 const express = require('express');
 const mongoose = require('mongoose');
 const cors = require('cors');
 const swaggerUi = require('swagger-ui-express');
-const YAML = require('yamljs');
+const { parse: parseYaml } = require('yaml');
 const { createHmac, randomBytes, randomInt, randomUUID, timingSafeEqual } = require('node:crypto');
 const { isDeepStrictEqual } = require('node:util');
 const { isIP } = require('node:net');
@@ -99,7 +100,7 @@ app.get('/', (req, res) => {
 // `customJs` inyecta el script que valida los IDs mientras se escriben (sin presionar "Execute")
 const directorioSwagger = path.join(__dirname, 'swagger');
 app.use('/swagger-assets', express.static(path.join(directorioSwagger, 'assets')));
-const swaggerDocument = YAML.load(path.join(directorioSwagger, 'swagger.yaml'));
+const swaggerDocument = parseYaml(readFileSync(path.join(directorioSwagger, 'swagger.yaml'), 'utf8'));
 app.use('/api-docs', (req, res, next) => {
   res.set('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https://nevera-inteligente-api.onrender.com http://localhost:3000; object-src 'none'; base-uri 'none'; frame-ancestors 'none'");
   next();
