@@ -697,27 +697,33 @@ button.notification-bell[data-unread], button.notification-bell[data-unread]:hov
   43%, 81% { transform: rotate(-13deg); }
 }
 
-.notification-toast {
+.centered-feedback {
   position: fixed;
-  z-index: 3;
-  inset: auto var(--page-gutter) var(--page-gutter) auto;
+  inset: 0;
+  margin: auto;
+  width: min(26rem, calc(100% - 2rem));
+  height: max-content;
+  max-height: calc(100dvh - 2rem);
+}
+
+.notification-toast {
+  z-index: 19;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: start;
-  gap: .75rem;
-  width: min(23rem, calc(100% - 2 * var(--page-gutter)));
-  max-height: calc(100vh - 2 * var(--page-gutter));
-  max-height: calc(100dvh - 2 * var(--page-gutter));
+  align-items: center;
   overflow: auto;
-  padding: 1rem;
+  padding: 1.45rem 2.3rem;
   border: 1px solid #e4be70;
-  border-inline-start: .28rem solid #bf8b2c;
+  border-block-start: .28rem solid #bf8b2c;
   border-radius: .95rem;
   background: #fffaf0;
   box-shadow: 0 12px 30px #19352c2b;
-  animation: enter 220ms ease-out both;
+  text-align: center;
+  pointer-events: none;
 }
 
+body:has(#notice:not([hidden])) #notification-toast { visibility: hidden; }
+.view-retry { display: flex; justify-content: center; padding: 1.4rem 0; }
+.notification-toast button { pointer-events: auto; }
 .notification-toast strong { color: #634712; }
 .notification-toast p {
   display: -webkit-box;
@@ -729,8 +735,10 @@ button.notification-bell[data-unread], button.notification-bell[data-unread]:hov
 }
 
 .notification-toast .notification-dismiss {
-  width: 2.75rem;
-  height: 2.75rem;
+  position: absolute;
+  inset: .38rem .45rem auto auto;
+  width: 2rem;
+  min-height: 2rem;
   padding: 0;
   font-size: 1.3rem;
 }
@@ -807,14 +815,10 @@ button:active:not(:disabled) {
 .center-notice {
   --notice-accent: #176447;
   --notice-tint: #e5f4ea;
-  position: fixed;
   z-index: 20;
-  inset: 50% auto auto 50%;
-  transform: translate(-50%, -50%);
   display: grid;
   justify-items: center;
   gap: .85rem;
-  width: min(26rem, calc(100% - 2rem));
   padding: 1.45rem 2.3rem;
   border: 1px solid var(--notice-accent);
   border-block-start-width: 4px;
@@ -831,11 +835,15 @@ button:active:not(:disabled) {
   --notice-tint: #fae9ec;
 }
 
-.center-notice[data-type="security"] {
+.center-notice[data-type="security"],
+.center-notice[data-type="logout"],
+.center-notice[data-type="password-updated"],
+.center-notice[data-type="code-sent"] {
   --notice-accent: #285782;
   --notice-tint: #e6f1fd;
 }
 
+.center-notice[data-type="login-blocked"],
 .center-notice[data-type="security-error"],
 .center-notice[data-type="error"] {
   --notice-accent: #982f34;
@@ -886,7 +894,7 @@ button:active:not(:disabled) {
   background: #fae9e7;
 }
 
-#login-lock { margin-bottom: .65rem; font-size: .9rem; }
+#login-lock { font-variant-numeric: tabular-nums; }
 
 .panel-content {
   display: grid;

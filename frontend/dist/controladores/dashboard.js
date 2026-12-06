@@ -18,26 +18,26 @@ export function createDashboardController({
   let alertsRevision;
   let alertsPage = 1;
 
-  function edit(form, save) {
+  function edit(form, save, feedbackType = 'updated') {
     if (!getProfile()) return;
     const generation = getGeneration();
     dialogs.openEditor(form, async fields => {
       const message = await save(fields);
       if (generation !== getGeneration() || !dialogs.editorOpen) return;
       dialogs.closeEditor();
-      notice(message);
+      notice(message, false, feedbackType);
       await reload();
     });
   }
 
-  async function mutate(send, setBusy, deleted = false) {
+  async function mutate(send, setBusy, feedbackType) {
     const account = getProfile();
     if (!account) return;
     setBusy?.(true);
     try {
       const response = await send();
       if (getProfile() !== account) return;
-      notice(response.message, false, deleted ? 'deleted' : 'success');
+      notice(response.message, false, feedbackType);
       await reload();
     } catch (error) {
       if (getProfile() === account) notice(error);
@@ -47,7 +47,7 @@ export function createDashboardController({
   }
 
   function remove(title, message, label, send, setBusy) {
-    dialogs.confirm(title, message + ' Esta acción no se puede deshacer.', label, () => mutate(send, setBusy, true));
+    dialogs.confirm(title, message + ' Esta acción no se puede deshacer.', label, () => mutate(send, setBusy, 'deleted'));
   }
 
   async function loadNotifications() {
@@ -92,7 +92,7 @@ export function createDashboardController({
           ingrediente_personal: personal ? fields.ingrediente_personal : null
         });
         return response.message;
-      });
+      }, plan ? 'updated' : 'created');
     } catch (error) {
       if (generation === getGeneration()) notice(error);
     }
@@ -176,7 +176,7 @@ export function createDashboardController({
         alertsPage += change;
         void reload();
       },
-      onToggle: (item, setBusy) => mutate(() => model.notifications.setRead(item._id, !item.leida), setBusy),
+      onToggle: (item, setBusy) => mutate(() => model.notifications.setRead(item._id, !item.leida), setBusy, 'notification-status'),
       onDelete: id => remove('¿Eliminar esta notificación?', 'Se eliminará este aviso de tu bandeja.',
         'Eliminar aviso', () => model.notifications.remove(id)),
       onViewLot: openLotDetail
@@ -226,7 +226,7 @@ export function createDashboardController({
       if (generation === getGeneration()) edit(view.catalogEditor(kind, references), async fields => {
         const response = await model.catalog.create(kind, fields);
         return response.message;
-      });
+      }, 'created');
     } catch (error) {
       if (generation === getGeneration()) notice(error);
     }

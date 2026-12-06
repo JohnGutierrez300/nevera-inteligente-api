@@ -1,4 +1,4 @@
-import { action, byId, element, errorMessage, formatDate } from './componentes.js';
+import { action, byId, element, formatDate, group, notice } from './componentes.js';
 
 export const viewTitles = {
   home: 'Inicio',
@@ -135,9 +135,11 @@ export function createAppView({ onNavigate, onLogout, onOpenNotifications, onPre
     showResults(...content) { results.replaceChildren(...content); },
     showLoading() { results.replaceChildren(element('p', 'Cargando…', 'muted')); },
     showError(error, retry) {
-      const message = element('p', errorMessage(error) + ' ');
-      message.append(action('Reintentar', retry));
-      results.replaceChildren(message);
+      notice(error);
+      results.replaceChildren(group('view-retry', action('Reintentar', () => {
+        notice();
+        retry();
+      }, 'secondary')));
     },
     showUnread(count) {
       for (const badge of [bellCount, menuCount]) {

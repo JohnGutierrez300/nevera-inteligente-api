@@ -57,7 +57,16 @@ export function errorMessage(error) {
 
 const noticeTypes = {
   success: ['Operación completada', '✓'],
+  created: ['Agregado correctamente', '✓'],
+  updated: ['Actualizado correctamente', '✓'],
   deleted: ['Eliminado exitosamente', '✓'],
+  'lot-status': ['Estado del lote actualizado', '✓'],
+  'notification-status': ['Estado del aviso actualizado', '✓'],
+  logout: ['Sesión cerrada', '✓'],
+  'login-blocked': ['Acceso temporalmente limitado', '!'],
+  'account-created': ['Cuenta creada', '✓'],
+  'password-updated': ['Contraseña actualizada', '✓'],
+  'code-sent': ['Solicitud por correo recibida', 'i'],
   security: ['Seguridad de tu cuenta', 'i'],
   'security-error': ['Aviso de seguridad', '!'],
   error: ['No se pudo completar', '!']
@@ -86,9 +95,9 @@ export function notice(value = '', isError = value instanceof Error, type = isEr
   }, isError || type === 'security' ? 9000 : 5000);
 }
 
-export function securityNotice(value) {
+export function securityNotice(value, type) {
   const isError = value instanceof Error;
-  notice(value, isError, isError ? 'security-error' : 'security');
+  notice(value, isError, type ?? (isError ? 'security-error' : 'security'));
 }
 
 function setPasswordVisibility(input, toggle, visible) {

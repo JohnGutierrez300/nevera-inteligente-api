@@ -43,6 +43,7 @@ export function createSessionView({ onAuth, onConfirmRegistration, onResendRegis
   const resetForm = byId('reset-form');
   const retry = byId('retry-session');
   const submit = byId('auth-submit');
+  const submitLabel = byId('auth-submit-label');
   const toggle = byId('register-toggle');
   const forgotToggle = byId('forgot-toggle');
   const username = field(auth, 'nombre');
@@ -85,7 +86,7 @@ export function createSessionView({ onAuth, onConfirmRegistration, onResendRegis
     field(auth, 'email').disabled = !active;
     password.autocomplete = active ? 'new-password' : 'current-password';
     byId('auth-title').textContent = active ? 'Crear cuenta' : 'Iniciar sesión';
-    submit.textContent = active ? 'Enviar código' : 'Entrar';
+    submitLabel.textContent = active ? 'Enviar código' : 'Entrar';
     toggle.textContent = active ? 'Volver al inicio de sesión' : 'Crear una cuenta';
     forgotToggle.hidden = active;
     updateAuthSubmit();

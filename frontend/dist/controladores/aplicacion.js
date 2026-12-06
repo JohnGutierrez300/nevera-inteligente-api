@@ -90,7 +90,7 @@ export function startApp() {
     onAccountDeleted: message => endSession(message, 'deleted'),
     onProfileSaved(profile, passwordChanged) {
       if (passwordChanged) {
-        endSession('Contraseña cambiada. Inicia sesión con la nueva contraseña.');
+        endSession('Contraseña cambiada. Inicia sesión con la nueva contraseña.', 'password-updated');
       } else if (user) {
         user = { ...user, ...profile };
       }
@@ -149,9 +149,10 @@ export function startApp() {
       if (generation !== viewRequest) return;
       if (!registering && error.status === 429 && Number.isSafeInteger(error.retryAfter) && error.retryAfter > 0) {
         session.blockLogin(credentials.nombre, error.retryAfter);
-      } else {
-        if (!registering && error.status === 409) session.clearLoginLock(credentials.nombre);
+        securityNotice(error, 'login-blocked');
+        return;
       }
+      if (!registering && error.status === 409) session.clearLoginLock(credentials.nombre);
       securityNotice(error);
     }
   }
@@ -162,7 +163,7 @@ export function startApp() {
     if (generation !== viewRequest) return;
     pendingRegistration = { ...credentials, verificacion_id: response.data.verificacion_id };
     session.showRegistrationVerification(credentials.email);
-    securityNotice(mensajeConEspera(response));
+    securityNotice(mensajeConEspera(response), 'code-sent');
   }
 
   async function resendRegistration() {
@@ -183,7 +184,7 @@ export function startApp() {
       pendingRegistration = undefined;
       session.setRegistration(false);
       session.select('login');
-      securityNotice('Cuenta creada. Ya puedes iniciar sesión.');
+      securityNotice('Cuenta creada. Ya puedes iniciar sesión.', 'account-created');
     } catch (error) {
       if (generation === viewRequest) securityNotice(error);
     }
@@ -193,7 +194,7 @@ export function startApp() {
     app.setLogoutBusy(true);
     try {
       await model.account.signOut();
-      endSession('Sesión cerrada.');
+      endSession('Puedes volver a iniciar sesión cuando quieras.', 'logout');
     } catch (error) {
       if (user) securityNotice(error);
     } finally {
@@ -209,7 +210,7 @@ export function startApp() {
       if (generation !== viewRequest) return;
       recoveryToken = '';
       session.showPasswordReset(email.trim());
-      securityNotice(mensajeConEspera(response));
+      securityNotice(mensajeConEspera(response), 'code-sent');
     } catch (error) {
       if (generation === viewRequest) securityNotice(error);
     }
@@ -227,7 +228,7 @@ export function startApp() {
       session.resetPasswordForm();
       session.setRegistration(false);
       session.select('login');
-      securityNotice(response.message);
+      securityNotice(response.message, 'password-updated');
     } catch (error) {
       if (generation === viewRequest) securityNotice(error);
     }
@@ -355,7 +356,7 @@ export function startApp() {
       const response = await model.inventory.setStatus(id, status, version);
       if (user !== active) return;
       dialogs.closeDetails();
-      notice(response.message);
+      notice(response.message, false, 'lot-status');
       void refreshUnread();
       await loadView();
     } catch (error) {
@@ -381,7 +382,7 @@ export function startApp() {
         notice();
         dialogs.showUpdated();
       } else {
-        notice(response.message);
+        notice(response.message, false, 'created');
       }
       void refreshUnread();
       await loadView();

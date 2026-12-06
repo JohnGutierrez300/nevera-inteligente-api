@@ -830,13 +830,17 @@ async function abrirNavegador(t) {
 async function verificarAvisoCentrado(pagina, tipo, mensaje) {
   const aviso = pagina.locator(`#notice[data-type="${tipo}"]`);
   await aviso.getByText(mensaje).waitFor();
+  await verificarCentrado(aviso);
+  return aviso;
+}
+
+async function verificarCentrado(aviso) {
   const centrado = await aviso.evaluate(elemento => {
     const caja = elemento.getBoundingClientRect();
     return Math.abs(caja.left + caja.width / 2 - innerWidth / 2) <= 2 &&
       Math.abs(caja.top + caja.height / 2 - innerHeight / 2) <= 2;
   });
   assert.equal(centrado, true);
-  return aviso;
 }
 
 async function enviarLogin(pagina, id, direccion = baseUrl + '/app/') {
@@ -1126,6 +1130,7 @@ test('El frontend pagina, muestra el lote en conflicto y conserva sesión y vist
   assert.ok(await pagina.locator('#navigation').isVisible());
   await pagina.getByRole('button', { name: 'Cerrar sesión' }).click();
   await pagina.locator('#login').waitFor();
+  await verificarAvisoCentrado(pagina, 'logout', 'Sesión cerrada');
 });
 
 test('Un segundo navegador muestra el bloqueo hasta que el primero cierra sesión', { timeout: 40_000 }, async t => {
@@ -1142,6 +1147,9 @@ test('Un segundo navegador muestra el bloqueo hasta que el primero cierra sesió
   await primero.locator('#dashboard').waitFor();
   await primero.getByRole('button', { name: 'Cerrar sesión' }).click();
   await primero.locator('#login').waitFor();
+  const salida = await verificarAvisoCentrado(primero, 'logout', 'Sesión cerrada');
+  await salida.getByRole('button', { name: 'Cerrar mensaje' }).click();
+  await salida.waitFor({ state: 'hidden' });
   await entrar(segundo, id);
 });
 
@@ -1241,6 +1249,7 @@ test('La campana ofrece vista previa y la bandeja abierta se actualiza con sus f
   await entrar(pagina, id);
   const toast = pagina.locator('#notification-toast');
   await toast.getByText(inicial.mensaje, { exact: true }).waitFor();
+  await verificarCentrado(toast);
   await pagina.waitForFunction(() => window.tonosNotificacion === 2);
   await pagina.getByRole('button', { name: 'Abrir notificaciones, 1 sin leer', exact: true }).waitFor();
 
